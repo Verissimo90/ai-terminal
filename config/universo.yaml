@@ -1,0 +1,926 @@
+# Universo congelado do MVP 1 (Contrato v1.1)
+# Total exato: 12 cestas (8 CENTRAL + 1 SATELITE + 2 CONTROLE + 1 ESTENDIDA) e 40 ativos.
+# Biotech (P6.3) adiada para depois do MVP 2.
+# Camada A (preço) é apenas contexto e nunca alimenta o estado de nenhum pilar.
+
+versao: "1.1"
+data_congelamento: "2026-12-18"
+metodo_cestas: "EW_DIARIO_V1"
+biotech_adiada_pos_mvp2: true
+
+resumo_contagem:
+  cestas_centrais: 8
+  cestas_satelite: 1
+  controles: 2
+  estendida: 1
+  total_cestas: 12
+  total_ativos: 40
+
+benchmarks:
+  - codigo: SPX
+    nome: "S&P 500"
+    ticker_fonte_preco: "^GSPC"
+    ticker_stooq: "^spx"
+  - codigo: NDX
+    nome: "Nasdaq-100"
+    ticker_fonte_preco: "^NDX"
+    ticker_stooq: "^ndq"
+
+cestas:
+  # --- 8 Cestas Centrais ---
+  - codigo: COMPUTE_FOUNDRY
+    nome: "Compute, Foundry e Litografia"
+    grupo: CENTRAL
+    pilar: P2
+    cadeia_valor: MONTANTE
+    entra_no_score: true
+    metodo_calculo: EW_DIARIO_V1
+    data_inclusao: "2026-12-18"
+    racional: "Aceleradores de IA, foundry de nós avançados e litografia EUV (NVDA, AMD, TSM, ASML)."
+
+  - codigo: MEMORIA_PACKAGING
+    nome: "Memória HBM e Empacotamento Avançado (OSAT)"
+    grupo: CENTRAL
+    pilar: P2
+    cadeia_valor: MONTANTE
+    entra_no_score: true
+    metodo_calculo: EW_DIARIO_V1
+    data_inclusao: "2026-12-18"
+    racional: "Gargalo de memória HBM/DRAM e empacotamento avançado (MU, ASX, AMKR)."
+
+  - codigo: REDES_OPTICA
+    nome: "Redes, Silício Customizado e Óptica"
+    grupo: CENTRAL
+    pilar: P2
+    cadeia_valor: MONTANTE
+    entra_no_score: true
+    metodo_calculo: EW_DIARIO_V1
+    data_inclusao: "2026-12-18"
+    racional: "ASICs customizados, switching Ethernet e transceptores ópticos de data center (AVGO, MRVL, COHR, LITE)."
+
+  - codigo: ENERGIA_ELETRICA
+    nome: "Energia e Infraestrutura Elétrica"
+    grupo: CENTRAL
+    pilar: P2
+    cadeia_valor: MONTANTE
+    entra_no_score: true
+    metodo_calculo: EW_DIARIO_V1
+    data_inclusao: "2026-12-18"
+    racional: "Gargalo elétrico, térmico e de geração (VRT, ETN, GEV, VST; VST como padrão por tensão de preço spot)."
+
+  - codigo: HYPERSCALERS
+    nome: "Hyperscalers (Big4)"
+    grupo: CENTRAL
+    pilar: "P2/P3/P4"
+    cadeia_valor: HYPERSCALER
+    entra_no_score: true
+    metodo_calculo: EW_DIARIO_V1
+    data_inclusao: "2026-12-18"
+    racional: "Principais alocadores de CAPEX de IA e operadores de nuvem em escala global (MSFT, AMZN, GOOGL, META)."
+
+  - codigo: SW_INCUMBENTES
+    nome: "Software Incumbente Corporativo"
+    grupo: CENTRAL
+    pilar: P3
+    cadeia_valor: JUSANTE
+    entra_no_score: true
+    metodo_calculo: EW_DIARIO_V1
+    data_inclusao: "2026-12-18"
+    racional: "Sistemas de registro corporativos com cRPO/RPO auditável para medir tração de agentes (NOW, CRM; P3.4/F4)."
+
+  - codigo: SW_USAGE_BASED
+    nome: "Software e Dados Usage-Based"
+    grupo: CENTRAL
+    pilar: P3
+    cadeia_valor: JUSANTE
+    entra_no_score: true
+    metodo_calculo: EW_DIARIO_V1
+    data_inclusao: "2026-12-18"
+    racional: "Plataformas de consumo elástico que capturam aumento real de workloads em produção (SNOW, DDOG, MDB, NET; P3.2)."
+
+  - codigo: CIBERSEGURANCA
+    nome: "Cibersegurança de Plataforma"
+    grupo: CENTRAL
+    pilar: P5
+    cadeia_valor: JUSANTE
+    entra_no_score: true
+    metodo_calculo: EW_DIARIO_V1
+    data_inclusao: "2026-12-18"
+    racional: "Beneficiários diretos da expansão da superfície de ataque de workloads e agentes de IA (CRWD, PANW)."
+
+  # --- 1 Cesta Satélite (completa as 9 cestas principais) ---
+  - codigo: ROBOTICA
+    nome: "Robótica Industrial (Satélite)"
+    grupo: SATELITE
+    pilar: P6
+    cadeia_valor: SATELITE
+    entra_no_score: false
+    metodo_calculo: EW_DIARIO_V1
+    data_inclusao: "2026-12-18"
+    racional: "Exposição satélite a automação física (ROK via EDGAR; ABB e FANUY apenas preço Camada A com gap_max_dias_uteis = 3)."
+
+  # --- 2 Cestas de Controle (Camada A) ---
+  - codigo: CTRL_SP500_EW
+    nome: "Controle: S&P 500 Equal-Weight"
+    grupo: CONTROLE
+    pilar: CONTROLE
+    cadeia_valor: CONTROLE
+    entra_no_score: false
+    metodo_calculo: EW_DIARIO_V1
+    data_inclusao: "2026-12-18"
+    racional: "Grupo de controle amplo equal-weight (RSP) para neutralizar viés de seleção ex-post."
+
+  - codigo: CTRL_SEMIS_EX_CESTA
+    nome: "Controle: Semicondutores Amplos (ex-Cesta IA)"
+    grupo: CONTROLE
+    pilar: CONTROLE
+    cadeia_valor: CONTROLE
+    entra_no_score: false
+    metodo_calculo: EW_DIARIO_V1
+    data_inclusao: "2026-12-18"
+    racional: "Grupo de controle de semicondutores tradicionais fora das cestas centrais de IA."
+
+  # --- 1 Cesta Estendida / Crédito ---
+  - codigo: ESTENDIDA_CREDITO
+    nome: "Estendida / Crédito e Neoclouds"
+    grupo: ESTENDIDA
+    pilar: ESTENDIDA
+    cadeia_valor: ESTENDIDA
+    entra_no_score: false
+    metodo_calculo: EW_DIARIO_V1
+    data_inclusao: "2026-12-18"
+    racional: "Compradores marginais de infraestrutura e canal de crédito/financiamento fora do score central (ORCL entra apenas em F2)."
+
+ativos:
+  # ==================== COMPUTE_FOUNDRY (4) ====================
+  - ticker: NVDA
+    nome: "NVIDIA Corporation"
+    cesta: COMPUTE_FOUNDRY
+    cik: "0001045810"
+    ticker_fonte_preco: "NVDA"
+    ticker_stooq: "nvda.us"
+    cobertura_edgar: true
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: null
+    data_inclusao: "2026-12-18"
+    racional: "Líder de aceleradores de IA e plataforma CUDA; compõe F5 (P2.4 DIO_TTM)."
+    flags:
+      emissor_f5_dio: true
+
+  - ticker: AMD
+    nome: "Advanced Micro Devices, Inc."
+    cesta: COMPUTE_FOUNDRY
+    cik: "0000002488"
+    ticker_fonte_preco: "AMD"
+    ticker_stooq: "amd.us"
+    cobertura_edgar: true
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: null
+    data_inclusao: "2026-12-18"
+    racional: "Segundo fornecedor de GPUs de data center e CPUs de servidor; compõe F5 (P2.4 DIO_TTM)."
+    flags:
+      emissor_f5_dio: true
+
+  - ticker: TSM
+    nome: "Taiwan Semiconductor Manufacturing Company Limited"
+    cesta: COMPUTE_FOUNDRY
+    cik: null
+    ticker_fonte_preco: "TSM"
+    ticker_stooq: "tsm.us"
+    cobertura_edgar: false
+    emissor_estrangeiro: true
+    padrao_contabil: IFRS
+    moeda_reporte: TWD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: "Emissor estrangeiro (20-F/6-K IFRS em TWD); coberto via Camada A + receita mensal TSMC IR + campos manuais (incl. GrossProfit)."
+    data_inclusao: "2026-12-18"
+    racional: "Foundry dominante de nós avançados e CoWoS; receita mensal em TWD convertida via FRED DEXTAUS (P2.2/F5)."
+    flags:
+      receita_mensal_ir: true
+      entrada_manual_estrangeiro: true
+
+  - ticker: ASML
+    nome: "ASML Holding N.V."
+    cesta: COMPUTE_FOUNDRY
+    cik: null
+    ticker_fonte_preco: "ASML"
+    ticker_stooq: "asml.us"
+    cobertura_edgar: false
+    emissor_estrangeiro: true
+    padrao_contabil: IFRS
+    moeda_reporte: EUR
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: "Emissor estrangeiro (20-F/6-K IFRS em EUR); coberto via Camada A + campos manuais (incl. GrossProfit) convertidos via FRED DEXUSEU."
+    data_inclusao: "2026-12-18"
+    racional: "Monopólio global de litografia EUV essencial para capacidade de nós de ponta."
+    flags:
+      entrada_manual_estrangeiro: true
+
+  # ==================== MEMORIA_PACKAGING (3) ====================
+  - ticker: MU
+    nome: "Micron Technology, Inc."
+    cesta: MEMORIA_PACKAGING
+    cik: "0000723125"
+    ticker_fonte_preco: "MU"
+    ticker_stooq: "mu.us"
+    cobertura_edgar: true
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: null
+    data_inclusao: "2026-12-18"
+    racional: "Fornecedor americano listado em EDGAR de HBM e DRAM de data center; compõe F5 (P2.4 DIO_TTM)."
+    flags:
+      emissor_f5_dio: true
+
+  - ticker: ASX
+    nome: "ASE Technology Holding Co., Ltd."
+    cesta: MEMORIA_PACKAGING
+    cik: null
+    ticker_fonte_preco: "ASX"
+    ticker_stooq: "asx.us"
+    cobertura_edgar: false
+    emissor_estrangeiro: true
+    padrao_contabil: IFRS
+    moeda_reporte: TWD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: "Emissor estrangeiro (20-F/6-K IFRS em TWD); coberto via Camada A + campos manuais (incl. GrossProfit)."
+    data_inclusao: "2026-12-18"
+    racional: "Maior OSAT global de empacotamento e teste avançado."
+    flags:
+      entrada_manual_estrangeiro: true
+
+  - ticker: AMKR
+    nome: "Amkor Technology, Inc."
+    cesta: MEMORIA_PACKAGING
+    cik: "0001047127"
+    ticker_fonte_preco: "AMKR"
+    ticker_stooq: "amkr.us"
+    cobertura_edgar: true
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: null
+    data_inclusao: "2026-12-18"
+    racional: "OSAT americano listado em EDGAR com exposição direta a empacotamento avançado 2.5D/3D para IA."
+
+  # ==================== REDES_OPTICA (4) ====================
+  - ticker: AVGO
+    nome: "Broadcom Inc."
+    cesta: REDES_OPTICA
+    cik: "0001730168"
+    ticker_fonte_preco: "AVGO"
+    ticker_stooq: "avgo.us"
+    cobertura_edgar: true
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: true
+    nota_exposicao: "Exposição mista entre silício customizado/rede de IA e software de infraestrutura (VMware)."
+    data_inclusao: "2026-12-18"
+    racional: "Principal fornecedor de ASICs customizados e switching Ethernet de IA; compõe F5 (P2.4 DIO_TTM)."
+    flags:
+      emissor_f5_dio: true
+
+  - ticker: MRVL
+    nome: "Marvell Technology, Inc."
+    cesta: REDES_OPTICA
+    cik: "0001835632"
+    ticker_fonte_preco: "MRVL"
+    ticker_stooq: "mrvl.us"
+    cobertura_edgar: true
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: null
+    data_inclusao: "2026-12-18"
+    racional: "Fornecedor de DSPs ópticos PAM4, interconexão de data center e silício customizado para hyperscalers."
+
+  - ticker: COHR
+    nome: "Coherent Corp."
+    cesta: REDES_OPTICA
+    cik: "0000820318"
+    ticker_fonte_preco: "COHR"
+    ticker_stooq: "cohr.us"
+    cobertura_edgar: true
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: true
+    nota_exposicao: "Inclui lasers industriais e materiais além de transceptores ópticos de data center 800G/1.6T."
+    data_inclusao: "2026-12-18"
+    racional: "Fornecedor central de transceptores ópticos de alta velocidade para clusters de IA."
+
+  - ticker: LITE
+    nome: "Lumentum Holdings Inc."
+    cesta: REDES_OPTICA
+    cik: "0001633978"
+    ticker_fonte_preco: "LITE"
+    ticker_stooq: "lite.us"
+    cobertura_edgar: true
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: null
+    data_inclusao: "2026-12-18"
+    racional: "Fornecedor de lasers EML e componentes fotônicos críticos para interconexão óptica de data centers de IA."
+
+  # ==================== ENERGIA_ELETRICA (4) ====================
+  - ticker: VRT
+    nome: "Vertiv Holdings Co"
+    cesta: ENERGIA_ELETRICA
+    cik: "0001674101"
+    ticker_fonte_preco: "VRT"
+    ticker_stooq: "vrt.us"
+    cobertura_edgar: true
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: true
+    nota_exposicao: "Inclui infraestrutura elétrica e térmica para data centers tradicionais e telecom além de IA."
+    data_inclusao: "2026-12-18"
+    racional: "Referência em gestão térmica (liquid cooling) e distribuição de potência em data centers."
+
+  - ticker: ETN
+    nome: "Eaton Corporation plc"
+    cesta: ENERGIA_ELETRICA
+    cik: "0001551182"
+    ticker_fonte_preco: "ETN"
+    ticker_stooq: "etn.us"
+    cobertura_edgar: true
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: true
+    nota_exposicao: "Exposição relevante a elétrico industrial, aeroespacial e veículos fora de IA."
+    data_inclusao: "2026-12-18"
+    racional: "Fornecedor crítico de switchgear, transformadores e equipamentos elétricos de rede."
+
+  - ticker: GEV
+    nome: "GE Vernova Inc."
+    cesta: ENERGIA_ELETRICA
+    cik: "0001996810"
+    ticker_fonte_preco: "GEV"
+    ticker_stooq: "gev.us"
+    cobertura_edgar: true
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: "Spin-off em abril de 2024; histórico trimestral EDGAR mais curto que 20 trimestres."
+    data_inclusao: "2026-12-18"
+    racional: "Turbinas a gás e eletrificação de rede diretamente expostas ao gargalo de geração elétrica."
+
+  - ticker: VST
+    nome: "Vistra Corp."
+    cesta: ENERGIA_ELETRICA
+    cik: "0001692819"
+    ticker_fonte_preco: "VST"
+    ticker_stooq: "vst.us"
+    cobertura_edgar: true
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: null
+    data_inclusao: "2026-12-18"
+    racional: "Escolhida como padrão frente a CEG na v1.1 pela sensibilidade direta à tensão de preço spot de energia."
+
+  # ==================== HYPERSCALERS (4) ====================
+  - ticker: MSFT
+    nome: "Microsoft Corporation"
+    cesta: HYPERSCALERS
+    cik: "0000789019"
+    ticker_fonte_preco: "MSFT"
+    ticker_stooq: "msft.us"
+    cobertura_edgar: true
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: true
+    nota_exposicao: "Nuvem (Azure/Intelligent Cloud) misturada com produtividade, Windows e consumo."
+    data_inclusao: "2026-12-18"
+    racional: "Big4 hyperscaler; receita de nuvem tratada como proxy Classe C (Intelligent Cloud / Microsoft Cloud)."
+    flags:
+      receita_nuvem_proxy: true
+      receita_nuvem_classe: "C"
+      conta_em_f2: true
+
+  - ticker: AMZN
+    nome: "Amazon.com, Inc."
+    cesta: HYPERSCALERS
+    cik: "0001018724"
+    ticker_fonte_preco: "AMZN"
+    ticker_stooq: "amzn.us"
+    cobertura_edgar: true
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: true
+    nota_exposicao: "Varejo e publicidade junto com AWS; segmento AWS é reportado separadamente com maior limpeza."
+    data_inclusao: "2026-12-18"
+    racional: "Big4 hyperscaler; referência mais limpa de receita de nuvem (AWS, Classe B)."
+    flags:
+      receita_nuvem_proxy: false
+      receita_nuvem_classe: "B"
+      conta_em_f2: true
+
+  - ticker: GOOGL
+    nome: "Alphabet Inc."
+    cesta: HYPERSCALERS
+    cik: "0001652044"
+    ticker_fonte_preco: "GOOGL"
+    ticker_stooq: "googl.us"
+    cobertura_edgar: true
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: true
+    nota_exposicao: "Google Cloud inclui Workspace; maioria da receita provém de publicidade/consumo."
+    data_inclusao: "2026-12-18"
+    racional: "Big4 hyperscaler; receita de nuvem marcada como proxy Classe C por incluir Workspace."
+    flags:
+      receita_nuvem_proxy: true
+      receita_nuvem_classe: "C"
+      conta_em_f2: true
+
+  - ticker: META
+    nome: "Meta Platforms, Inc."
+    cesta: HYPERSCALERS
+    cik: "0001326801"
+    ticker_fonte_preco: "META"
+    ticker_stooq: "meta.us"
+    cobertura_edgar: true
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: "Monetização por publicidade interna; não possui receita de nuvem pública."
+    data_inclusao: "2026-12-18"
+    racional: "Big4 hyperscaler de CAPEX; explicitamente N/A apenas em P4.2."
+    flags:
+      na_em_p4_2: true
+      conta_em_f2: false
+
+  # ==================== SW_INCUMBENTES (2) ====================
+  - ticker: NOW
+    nome: "ServiceNow, Inc."
+    cesta: SW_INCUMBENTES
+    cik: "0001373715"
+    ticker_fonte_preco: "NOW"
+    ticker_stooq: "now.us"
+    cobertura_edgar: true
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: null
+    data_inclusao: "2026-12-18"
+    racional: "Fluxos corporativos com cRPO auditável; compõe P3.4 e condição F4."
+    flags:
+      emissor_f4_crpo: true
+
+  - ticker: CRM
+    nome: "Salesforce, Inc."
+    cesta: SW_INCUMBENTES
+    cik: "0001108524"
+    ticker_fonte_preco: "CRM"
+    ticker_stooq: "crm.us"
+    cobertura_edgar: true
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: null
+    data_inclusao: "2026-12-18"
+    racional: "CRM corporativo com cRPO/RPO auditável e agentes corporativos; compõe P3.4 e condição F4."
+    flags:
+      emissor_f4_crpo: true
+
+  # ==================== SW_USAGE_BASED (4) ====================
+  - ticker: SNOW
+    nome: "Snowflake Inc."
+    cesta: SW_USAGE_BASED
+    cik: "0001640147"
+    ticker_fonte_preco: "SNOW"
+    ticker_stooq: "snow.us"
+    cobertura_edgar: true
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: null
+    data_inclusao: "2026-12-18"
+    racional: "Plataforma de dados baseada em consumo; compõe a mediana P3.2 (F4)."
+
+  - ticker: DDOG
+    nome: "Datadog, Inc."
+    cesta: SW_USAGE_BASED
+    cik: "0001561550"
+    ticker_fonte_preco: "DDOG"
+    ticker_stooq: "ddog.us"
+    cobertura_edgar: true
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: null
+    data_inclusao: "2026-12-18"
+    racional: "Observabilidade e telemetria usage-based de aplicações em nuvem e IA; compõe P3.2 (F4)."
+
+  - ticker: MDB
+    nome: "MongoDB, Inc."
+    cesta: SW_USAGE_BASED
+    cik: "0001441816"
+    ticker_fonte_preco: "MDB"
+    ticker_stooq: "mdb.us"
+    cobertura_edgar: true
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: null
+    data_inclusao: "2026-12-18"
+    racional: "Banco de dados operacional com consumo elástico via Atlas; compõe P3.2 (F4)."
+
+  - ticker: NET
+    nome: "Cloudflare, Inc."
+    cesta: SW_USAGE_BASED
+    cik: "0001477333"
+    ticker_fonte_preco: "NET"
+    ticker_stooq: "net.us"
+    cobertura_edgar: true
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: null
+    data_inclusao: "2026-12-18"
+    racional: "Rede edge, workers e inferência distribuída por consumo; compõe P3.2 (F4)."
+
+  # ==================== CIBERSEGURANCA (2) ====================
+  - ticker: CRWD
+    nome: "CrowdStrike Holdings, Inc."
+    cesta: CIBERSEGURANCA
+    cik: "0001535527"
+    ticker_fonte_preco: "CRWD"
+    ticker_stooq: "crwd.us"
+    cobertura_edgar: true
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: null
+    data_inclusao: "2026-12-18"
+    racional: "Plataforma de cibersegurança monitorada via RPO EDGAR (P5.1) e ARR manual (P5.2)."
+
+  - ticker: PANW
+    nome: "Palo Alto Networks, Inc."
+    cesta: CIBERSEGURANCA
+    cik: "0001327567"
+    ticker_fonte_preco: "PANW"
+    ticker_stooq: "panw.us"
+    cobertura_edgar: true
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: null
+    data_inclusao: "2026-12-18"
+    racional: "Plataforma de cibersegurança monitorada via RPO EDGAR (P5.1) e NGS ARR manual (P5.2)."
+
+  # ==================== ROBOTICA - SATELITE (3) ====================
+  - ticker: ROK
+    nome: "Rockwell Automation, Inc."
+    cesta: ROBOTICA
+    cik: "0001024478"
+    ticker_fonte_preco: "ROK"
+    ticker_stooq: "rok.us"
+    cobertura_edgar: true
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: null
+    data_inclusao: "2026-12-18"
+    racional: "Automação industrial americana com cobertura completa em EDGAR."
+
+  - ticker: ABB
+    nome: "ABB Ltd"
+    cesta: ROBOTICA
+    cik: null
+    ticker_fonte_preco: "ABBNY"
+    ticker_stooq: "abbny.us"
+    validar_simbolo_preco: true
+    cobertura_edgar: false
+    emissor_estrangeiro: true
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: true
+    otc: true
+    gap_max_dias_uteis: 3
+    exposicao_mista: false
+    nota_exposicao: "Deixou a NYSE (ADR em OTC); validar ticker_fonte_preco (ABBNY vs ABBN.SW) no primeiro load."
+    data_inclusao: "2026-12-18"
+    racional: "Líder global em robótica industrial e eletrificação; apenas Camada A com tolerância de gap = 3 dias úteis."
+    flags:
+      ticker_fonte_preco_alternativos: ["ABBN.SW", "ABB"]
+
+  - ticker: FANUY
+    nome: "FANUC Corporation (ADR OTC)"
+    cesta: ROBOTICA
+    cik: null
+    ticker_fonte_preco: "FANUY"
+    ticker_stooq: "fanuy.us"
+    cobertura_edgar: false
+    emissor_estrangeiro: true
+    padrao_contabil: JGAAP
+    moeda_reporte: JPY
+    camada_a_apenas: true
+    otc: true
+    gap_max_dias_uteis: 3
+    exposicao_mista: false
+    nota_exposicao: "ADR negociado em OTC com menor liquidez."
+    data_inclusao: "2026-12-18"
+    racional: "Referência em robótica industrial CNC; apenas Camada A com tolerância de gap = 3 dias úteis."
+
+  # ==================== CONTROLE 1: SP500 EW (1) ====================
+  - ticker: RSP
+    nome: "Invesco S&P 500 Equal Weight ETF"
+    cesta: CTRL_SP500_EW
+    cik: null
+    ticker_fonte_preco: "RSP"
+    ticker_stooq: "rsp.us"
+    cobertura_edgar: false
+    emissor_estrangeiro: false
+    padrao_contabil: N/A
+    moeda_reporte: USD
+    camada_a_apenas: true
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: "ETF de controle."
+    data_inclusao: "2026-12-18"
+    racional: "Controle de mercado amplo equal-weight para cálculo de força relativa."
+
+  # ==================== CONTROLE 2: SEMIS EX-CESTA (7) ====================
+  - ticker: TXN
+    nome: "Texas Instruments Incorporated"
+    cesta: CTRL_SEMIS_EX_CESTA
+    cik: null
+    ticker_fonte_preco: "TXN"
+    ticker_stooq: "txn.us"
+    cobertura_edgar: false
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: true
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: null
+    data_inclusao: "2026-12-18"
+    racional: "Membro da cesta fixa de controle SEMIS_EX_CESTA (Camada A)."
+
+  - ticker: ADI
+    nome: "Analog Devices, Inc."
+    cesta: CTRL_SEMIS_EX_CESTA
+    cik: null
+    ticker_fonte_preco: "ADI"
+    ticker_stooq: "adi.us"
+    cobertura_edgar: false
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: true
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: null
+    data_inclusao: "2026-12-18"
+    racional: "Membro da cesta fixa de controle SEMIS_EX_CESTA (Camada A)."
+
+  - ticker: QCOM
+    nome: "QUALCOMM Incorporated"
+    cesta: CTRL_SEMIS_EX_CESTA
+    cik: null
+    ticker_fonte_preco: "QCOM"
+    ticker_stooq: "qcom.us"
+    cobertura_edgar: false
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: true
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: null
+    data_inclusao: "2026-12-18"
+    racional: "Membro da cesta fixa de controle SEMIS_EX_CESTA (Camada A)."
+
+  - ticker: INTC
+    nome: "Intel Corporation"
+    cesta: CTRL_SEMIS_EX_CESTA
+    cik: null
+    ticker_fonte_preco: "INTC"
+    ticker_stooq: "intc.us"
+    cobertura_edgar: false
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: true
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: null
+    data_inclusao: "2026-12-18"
+    racional: "Membro da cesta fixa de controle SEMIS_EX_CESTA (Camada A)."
+
+  - ticker: MCHP
+    nome: "Microchip Technology Incorporated"
+    cesta: CTRL_SEMIS_EX_CESTA
+    cik: null
+    ticker_fonte_preco: "MCHP"
+    ticker_stooq: "mchp.us"
+    cobertura_edgar: false
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: true
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: null
+    data_inclusao: "2026-12-18"
+    racional: "Membro da cesta fixa de controle SEMIS_EX_CESTA (Camada A)."
+
+  - ticker: "ON"
+    nome: "ON Semiconductor Corporation"
+    cesta: CTRL_SEMIS_EX_CESTA
+    cik: null
+    ticker_fonte_preco: "ON"
+    ticker_stooq: "on.us"
+    cobertura_edgar: false
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: true
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: null
+    data_inclusao: "2026-12-18"
+    racional: "Membro da cesta fixa de controle SEMIS_EX_CESTA (Camada A)."
+
+  - ticker: NXPI
+    nome: "NXP Semiconductors N.V."
+    cesta: CTRL_SEMIS_EX_CESTA
+    cik: null
+    ticker_fonte_preco: "NXPI"
+    ticker_stooq: "nxpi.us"
+    cobertura_edgar: false
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: true
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: null
+    data_inclusao: "2026-12-18"
+    racional: "Membro da cesta fixa de controle SEMIS_EX_CESTA (Camada A)."
+
+  # ==================== ESTENDIDA / CREDITO (2) ====================
+  - ticker: ORCL
+    nome: "Oracle Corporation"
+    cesta: ESTENDIDA_CREDITO
+    cik: "0001341439"
+    ticker_fonte_preco: "ORCL"
+    ticker_stooq: "orcl.us"
+    cobertura_edgar: true
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: "Fora do score central (ESTENDIDA); RPO de nuvem conta apenas na condição F2."
+    data_inclusao: "2026-12-18"
+    racional: "Comprador marginal de GPUs e provedor OCI com RPO relevante para F2."
+    flags:
+      conta_em_f2: true
+
+  - ticker: CRWV
+    nome: "CoreWeave, Inc."
+    cesta: ESTENDIDA_CREDITO
+    cik: "0001769628"
+    ticker_fonte_preco: "CRWV"
+    ticker_stooq: "crwv.us"
+    cobertura_edgar: true
+    emissor_estrangeiro: false
+    padrao_contabil: US_GAAP
+    moeda_reporte: USD
+    camada_a_apenas: false
+    otc: false
+    gap_max_dias_uteis: 1
+    exposicao_mista: false
+    nota_exposicao: "Neocloud com histórico pós-IPO curto; monitorada para canal de crédito e flag_circularidade."
+    data_inclusao: "2026-12-18"
+    racional: "Principal neocloud listada para monitorar financiamento externo, dívida garantida por GPUs e circularidade."
+    flags:
+      monitorar_circularidade: true

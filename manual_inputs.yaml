@@ -1,0 +1,120 @@
+# Entradas manuais e semimanuais do AI Terminal (Contrato v1.1)
+# Cada lista começa vazia até a coleta/validação auditada no MVP 1/MVP 2.
+# Ao adicionar registos, mantenha fonte e data_publicacao para rastreabilidade append-only.
+# Entradas anteriores à tag git `thesis-v1` devem ser marcadas com `in_sample: true`.
+
+versao: "1.1"
+
+# Receita de nuvem trimestral (P3.1 / P4.2)
+# MSFT e GOOGL devem ter is_proxy: true e classe_dado: "C"; AMZN (AWS) classe_dado: "B".
+# Exemplo:
+# - ticker: AMZN
+#   periodo: "2025Q4"
+#   valor_usd: 28786000000
+#   classe_dado: "B"
+#   is_proxy: false
+#   in_sample: true
+#   fonte: "AMZN 10-K FY2025"
+#   data_publicacao: "2026-02-06"
+#   observacao: "Segmento AWS"
+receita_nuvem_trimestral: []
+
+# RPO / backlog / cRPO divulgados em releases fora do XBRL (P3.1, P3.4, F2, F4)
+# Entidades típicas: MSFT, AMZN, GOOGL, ORCL (F2); NOW, CRM (P3.4/F4).
+# Exemplo:
+# - ticker: ORCL
+#   metrica: "RPO_TOTAL"   # ou "CRPO"
+#   periodo: "2025Q4"
+#   valor_usd: 130000000000
+#   classe_dado: "A"
+#   in_sample: true
+#   fonte: "ORCL Earnings Release"
+#   data_publicacao: "2026-03-10"
+#   observacao: "Remaining Performance Obligations"
+rpo_backlog_trimestral: []
+
+# Emissores estrangeiros (TSM, ASML, ASX): entrada manual trimestral em moeda de reporte
+# Inclui GrossProfit (usado no Share_jusante do Sinal 4), além de receita, capex e cfo.
+# Conversão para USD usa cfg_fx (TWD -> DIVIDIR por DEXTAUS; EUR -> MULTIPLICAR por DEXUSEU).
+# Exemplo (TSM / ASX em TWD; ASML em EUR):
+# - ticker: TSM
+#   periodo: "2025Q4"
+#   moeda: "TWD"
+#   receita: 868460000000
+#   capex: 362000000000
+#   cfo: 520000000000
+#   GrossProfit: 512000000000
+#   classe_dado: "A"
+#   in_sample: true
+#   fonte: "TSMC Q4 Earnings Release"
+#   data_publicacao: "2026-01-16"
+emissores_estrangeiros_3_campos: []
+
+# Receita mensal da TSMC em TWD (P2.2 / F5)
+# Conversão para USD: NTD / DEXTAUS (média mensal do período).
+# Exemplo:
+# - periodo: "2025-12"
+#   valor_twd: 278163000000
+#   classe_dado: "A"
+#   in_sample: true
+#   fonte: "TSMC Monthly Revenue Report"
+#   data_publicacao: "2026-01-10"
+tsmc_receita_mensal: []
+
+# ARR de plataforma em cibersegurança (P5.2: CRWD ARR, PANW NGS ARR)
+# Exemplo:
+# - ticker: CRWD
+#   metrica: "ARR"
+#   periodo: "2025Q4"
+#   valor_usd: 4240000000
+#   classe_dado: "A"
+#   in_sample: true
+#   fonte: "CRWD Earnings Release"
+#   data_publicacao: "2026-03-04"
+arr_ciberseguranca: []
+
+# ARR de players privados (P3.3: OpenAI, Anthropic, Cursor) — Classe C, contexto apenas, nunca trava F4
+# Exemplo:
+# - entidade: "OPENAI"
+#   periodo: "2025-12"
+#   valor_usd: 10000000000
+#   classe_dado: "C"
+#   in_sample: true
+#   fonte: "Declaração pública / imprensa"
+#   data_publicacao: "2025-12-15"
+arr_privados: []
+
+# Alterações de vida útil de servidores nos hyperscalers (quebras de série para P4.3)
+# Exemplo:
+# - ticker: META
+#   data_efetiva: "2025-01-01"
+#   periodo_quebra: "2025Q1"
+#   vida_util_anterior_anos: 5.0
+#   vida_util_nova_anos: 5.5
+#   quebra_serie: true
+#   fonte: "META 10-K FY2024"
+#   observacao: "Extensão da vida útil estimada de servidores e equipamentos de rede."
+vida_util_servidores: []
+
+# Flags de financiamento circular / SPV / vendor financing extraídos de 10-K/8-K (Classe A)
+# Exemplo:
+# - ticker: CRWV
+#   contraparte: "NVDA"
+#   periodo: "2025Q1"
+#   tipo_evento: "FINANCIAMENTO_FORNECEDOR_OU_SPV"
+#   valor_estimado_usd: null
+#   flag_ativo: true
+#   classe_dado: "A"
+#   fonte_documento: "S-1 / 10-K"
+#   data_documento: "2025-03-03"
+#   resumo: "Descrição factual extraída do documento regulatório."
+flags_circularidade: []
+
+# Benchmarks de P1 (P1.1 METR/Epoch, P1.2 preço de inferência, P1.3 custo por tarefa agêntica) — Classe C
+p1_benchmarks: []
+
+# Leilões de capacidade PJM (P2.3(ii), US$/MW-dia)
+p2_leiloes_pjm: []
+
+# Instalações anuais de robôs IFR World Robotics (P6.1, anual)
+p6_ifr_robotica: []

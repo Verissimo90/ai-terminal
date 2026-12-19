@@ -1,0 +1,278 @@
+# Limiares, regras de falseabilidade (F1-F5 v1.1), sinais compostos e calibração
+# Nenhum corte numérico inventado: parâmetros sem base empírica suficiente permanecem PENDENTE_CALIBRACAO.
+
+versao: "1.1"
+tag_git_referencia_tese: "thesis-v1"
+backfill_anterior_tag_in_sample: true
+
+estatistica:
+  min_observacoes_calibracao: 12
+  comportamento_abaixo_minimo: "EXIBIR_APENAS_NIVEL_E_TENDENCIA"
+  status_abaixo_minimo: "PENDENTE_CALIBRACAO"
+  backfill_inicio: "2021Q1"
+  backfill_trimestres_minimo: 20
+  backfill_apenas_percentil_descritivo: true
+  janela_ttm_trimestres: 4
+
+camada_a_preco:
+  metodo_cestas: "EW_DIARIO_V1"
+  base_indice: 100.0
+  alimenta_estado_pilar: false
+  gap_max_dias_uteis_padrao: 1
+  gap_max_dias_uteis_otc_robotica: 3
+  fonte_primaria: "YFINANCE"
+  fonte_verificacao_cruzada: "STOOQ"
+  tolerancia_desvio_stooq_pct: null
+  status_tolerancia_stooq: "PENDENTE_CALIBRACAO"
+
+series_macro_fred:
+  p2_3_ppi_transformadores:
+    serie_candidata_primaria: "PCU3353113353111"
+    series_alternativas: ["PCU335311335311", "WPU1174"]
+    fonte: "FRED_BLS"
+    status_confirmacao: "A_CONFIRMAR"
+    status_calibracao: "PENDENTE_CALIBRACAO"
+
+kpis:
+  P1.1:
+    nome: "Horizonte de tarefa autônoma"
+    pilar: P1
+    cadencia: "EVENTO_MENSAL"
+    classe: "C"
+    status_calibracao: "PENDENTE_CALIBRACAO"
+  P1.2:
+    nome: "Preço de inferência a capacidade constante"
+    pilar: P1
+    cadencia: "MENSAL"
+    classe: "C"
+    pesos_tokens: { input: 0.75, output: 0.25 }
+    s_ref_fixado_thesis_log: null
+    status_calibracao: "PENDENTE_CALIBRACAO"
+  P1.3:
+    nome: "Custo por tarefa concluída"
+    pilar: P1
+    cadencia: "TRIMESTRAL"
+    classe: "C"
+    status_calibracao: "PENDENTE_CALIBRACAO"
+  P2.1:
+    nome: "Intensidade de CAPEX agregada (Big4)"
+    pilar: P2
+    cadencia: "TRIMESTRAL"
+    classe: "B"
+    emissores: [MSFT, GOOGL, AMZN, META]
+    status_calibracao: "PENDENTE_CALIBRACAO"
+  P2.2:
+    nome: "Demanda de foundry avançado (TSMC USD)"
+    pilar: P2
+    cadencia: "MENSAL"
+    classe: "B"
+    media_movel_meses: 3
+    status_calibracao: "PENDENTE_CALIBRACAO"
+  P2.3:
+    nome: "Gargalo elétrico (PPI transformadores + leilão PJM)"
+    pilar: P2
+    cadencia: "MENSAL_E_LEILAO"
+    classe: "A"
+    interpretacao_proxy: true
+    status_calibracao: "PENDENTE_CALIBRACAO"
+  P2.4:
+    nome: "Dias de estoque TTM (DIO_TTM) compute/memória"
+    pilar: P2
+    cadencia: "TRIMESTRAL"
+    classe: "B"
+    emissores: [NVDA, AMD, MU, AVGO]
+    status_calibracao: "PENDENTE_CALIBRACAO"
+  P3.1:
+    nome: "Demanda contratada de nuvem (RPO/backlog)"
+    pilar: P3
+    cadencia: "TRIMESTRAL"
+    classe: "B"
+    emissores: [MSFT, AMZN, GOOGL, ORCL]
+    status_calibracao: "PENDENTE_CALIBRACAO"
+  P3.2:
+    nome: "Consumo usage-based (mediana YoY e aceleração)"
+    pilar: P3
+    cadencia: "TRIMESTRAL"
+    classe: "B"
+    emissores: [SNOW, DDOG, MDB, NET]
+    status_calibracao: "PENDENTE_CALIBRACAO"
+  P3.3:
+    nome: "ARR de players privados"
+    pilar: P3
+    cadencia: "EVENTO"
+    classe: "C"
+    apenas_contexto: true
+    nunca_trava_f4: true
+    status_calibracao: "PENDENTE_CALIBRACAO"
+  P3.4:
+    nome: "YoY de cRPO/RPO de software corporativo"
+    pilar: P3
+    cadencia: "TRIMESTRAL"
+    classe: "A"
+    emissores: [NOW, CRM]
+    status_calibracao: "PENDENTE_CALIBRACAO"
+  P4.1:
+    nome: "CAPEX / CFO TTM (Big4)"
+    pilar: P4
+    cadencia: "TRIMESTRAL"
+    classe: "B"
+    emissores: [MSFT, GOOGL, AMZN, META]
+    corte_aritmetico: 1.0
+    status_calibracao: "PENDENTE_CALIBRACAO"
+  P4.2:
+    nome: "Eficiência de CAPEX defasado (E_L)"
+    pilar: P4
+    cadencia: "TRIMESTRAL"
+    classe: "B"
+    emissores_avaliados: [AMZN, MSFT, GOOGL]
+    emissores_na: [META]
+    lags_trimestres: [3, 4, 5]
+    lag_padrao: 4
+    status_calibracao: "PENDENTE_CALIBRACAO"
+  P4.3:
+    nome: "Depreciação / Receita TTM"
+    pilar: P4
+    cadencia: "TRIMESTRAL"
+    classe: "B"
+    marcar_quebras_vida_util: true
+    status_calibracao: "PENDENTE_CALIBRACAO"
+  P4.4:
+    nome: "Emissão líquida de dívida / CAPEX (Big4)"
+    pilar: P4
+    cadencia: "TRIMESTRAL"
+    classe: "B"
+    emissores: [MSFT, GOOGL, AMZN, META]
+    status_calibracao: "PENDENTE_CALIBRACAO"
+  P5.1:
+    nome: "Crescimento de RPO em cibersegurança"
+    pilar: P5
+    cadencia: "TRIMESTRAL"
+    classe: "B"
+    emissores: [CRWD, PANW]
+    status_calibracao: "PENDENTE_CALIBRACAO"
+  P5.2:
+    nome: "Crescimento de ARR de plataforma em cibersegurança"
+    pilar: P5
+    cadencia: "TRIMESTRAL"
+    classe: "A"
+    emissores: [CRWD, PANW]
+    status_calibracao: "PENDENTE_CALIBRACAO"
+  P5.3:
+    nome: "Identidade não-humana / auditoria de agentes"
+    pilar: P5
+    cadencia: "EVENTO"
+    classe: "D"
+    entra_em_semaforo: false
+    status_calibracao: "PENDENTE_CALIBRACAO"
+  P6.1:
+    nome: "Instalações anuais de robôs (IFR)"
+    pilar: P6
+    cadencia: "ANUAL"
+    classe: "A"
+    mvp1_apenas_preco: true
+    status_calibracao: "PENDENTE_CALIBRACAO"
+  P6.2:
+    nome: "Força relativa da cesta de robótica vs NDX"
+    pilar: P6
+    cadencia: "DIARIA"
+    classe: "B"
+    entra_em_semaforo: false
+    status_calibracao: "PENDENTE_CALIBRACAO"
+  FCF_MARGIN:
+    nome: "FCF Margin (apenas exibição)"
+    pilar: P4
+    cadencia: "TRIMESTRAL"
+    classe: "B"
+    apenas_exibicao: true
+    entra_em_sinais_compostos: false
+    status_calibracao: "FIXO_CONTRATO"
+
+falseabilidade:
+  versao: "1.1"
+  cobertura_incompleta_resultado: "INCOMPLETO"
+  condicoes:
+    F1:
+      nome: "Retorno sobre capital em deterioração"
+      kpi_principal: "P4.2"
+      emissores: [AMZN, MSFT, GOOGL]
+      emissores_na: [META]
+      min_emissores_afetados: 2
+      total_emissores: 3
+      exige_capex_ttm_yoy_positivo: true
+      trimestres_consecutivos_alerta: 2
+      trimestres_consecutivos_satisfeita: 3
+    F2:
+      nome: "Demanda contratada não sustenta a oferta"
+      kpi_principal: "P3.1"
+      emissores: [MSFT, AMZN, GOOGL, ORCL]
+      observacao_orcl: "ORCL conta apenas em F2"
+      min_emissores_afetados: 3
+      total_emissores: 4
+      exige_capex_ttm_big4_nao_cair: true
+      trimestres_consecutivos_satisfeita: 3
+    F3:
+      nome: "Dependência de financiamento externo"
+      kpis: ["P4.1", "P4.4"]
+      emissores: [MSFT, GOOGL, AMZN, META]
+      corte_capex_sobre_cfo: 1.0
+      min_emissores_afetados: 2
+      total_emissores: 4
+      exige_p4_4_agregado_positivo_e_nao_menor: true
+      trimestres_consecutivos_alerta: 2
+      trimestres_consecutivos_satisfeita: 3
+    F4:
+      nome: "Agentes não chegaram à produção"
+      kpis: ["P3.2", "P3.4"]
+      emissores_p3_2: [SNOW, DDOG, MDB, NET]
+      emissores_p3_4: [NOW, CRM]
+      exige_ambos_p3_4: true
+      min_trimestres_na_janela: 2
+      janela_trimestres: 4
+      p3_3_contexto_apenas: true
+      p3_3_nunca_trava_f4: true
+    F5:
+      nome: "Gargalo virou ciclo de estoque"
+      kpis: ["P2.2", "P2.4"]
+      tsmc_meses_consecutivos_yoy_negativo: 3
+      emissores_dio: [NVDA, AMD, MU, AVGO]
+      min_emissores_dio_crescente: 3
+      total_emissores_dio: 4
+      trimestres_consecutivos_dio: 2
+  regra_leitura:
+    falhou_condicoes_primarias: ["F1", "F2", "F3"]
+    falhou_min_satisfeitas: 2
+    atrasou_condicoes_isoladas: ["F3", "F4", "F5"]
+
+sinais_compostos:
+  regras_globais:
+    min_familias_convergentes: 2
+    persistencia_observacoes: 2
+    exige_cobertura_ok: true
+    exclui_fcf_margin: true
+  S1:
+    nome: "Exaustão de CAPEX"
+    historico_minimo_formula: "L + 6"
+    historico_minimo_para_l5: 11
+    status_calibracao: "PENDENTE_CALIBRACAO"
+  S2:
+    nome: "Sinal composto 2 (definição detalhada no MVP 2)"
+    status_calibracao: "PENDENTE_CALIBRACAO"
+  S3:
+    nome: "Sinal composto 3 (definição detalhada no MVP 2)"
+    status_calibracao: "PENDENTE_CALIBRACAO"
+  S4:
+    nome: "Rotação de captura de valor"
+    metrica_share_jusante: "GrossProfit_TTM"
+    exclui_op_income_ttm: true
+    exclui_hyperscalers: true
+    regra_alerta: "CANDIDATO_* + 1 familia fundamental"
+    regra_disparado: "CANDIDATO_* + 2 familias fundamentais"
+    status_calibracao: "PENDENTE_CALIBRACAO"
+  S5:
+    nome: "Desacoplamento tecnológico"
+    variantes: ["E", "S"]
+    janela_atual_trimestres: 1
+    janela_referencia_trimestres: 4
+    estado_maximo: "ALERTA"
+    exibir_sempre_n_e_ic: true
+    status_calibracao: "PENDENTE_CALIBRACAO"

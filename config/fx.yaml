@@ -1,0 +1,32 @@
+# Configuração explícita de FX (espelhada em cfg_fx no SQLite) - Contrato v1.1
+# Regra de período:
+# - Fluxos (receita, CAPEX, CFO): MEDIA_PERIODO
+# - Saldos (balanço, estoques, dívida): FIM_PERIODO
+
+versao: "1.1"
+moeda_base: "USD"
+
+pares:
+  - moeda_origem: TWD
+    moeda_destino: USD
+    fonte: FRED
+    serie_fred: DEXTAUS
+    convencao_cotacao: MOEDA_LOCAL_POR_USD
+    operacao_para_usd: DIVIDIR
+    agregacao_fluxo: MEDIA_PERIODO
+    agregacao_saldo: FIM_PERIODO
+    formula_explicita: "USD = NTD / DEXTAUS"
+    ativos_aplicaveis: [TSM, ASX]
+    observacao: "DEXTAUS é cotado em TWD por 1 USD; portanto dividir converte TWD para USD."
+
+  - moeda_origem: EUR
+    moeda_destino: USD
+    fonte: FRED
+    serie_fred: DEXUSEU
+    convencao_cotacao: USD_POR_MOEDA_LOCAL
+    operacao_para_usd: MULTIPLICAR
+    agregacao_fluxo: MEDIA_PERIODO
+    agregacao_saldo: FIM_PERIODO
+    formula_explicita: "USD = EUR * DEXUSEU"
+    ativos_aplicaveis: [ASML]
+    observacao: "DEXUSEU é cotado em USD por 1 EUR; portanto multiplicar converte EUR para USD."

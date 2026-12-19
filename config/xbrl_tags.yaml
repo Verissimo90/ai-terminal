@@ -1,0 +1,219 @@
+# Mapeamento de tags XBRL da SEC EDGAR por conceito padronizado e por emissor (v1.1)
+# Regras:
+# - Fluxos trimestrais em 10-Q são frequentemente YTD; o 4º trimestre (Q4) é derivado via FY - 9M
+#   e marcado com derivado = 1 e classe_dado = 'B'.
+# - CAPEX_total = capex_caixa + capex_arrendamento_financeiro (campos separados, Classe A).
+# - Share_jusante (Sinal 4) usa Lucro Bruto GAAP (lucro_bruto = GrossProfit_TTM), nunca OpIncome_TTM.
+
+versao: "1.1"
+api_edgar:
+  usar_frames: true
+  formato_frame_trimestral: "CY{ano}Q{tri}"
+  formato_frame_anual: "CY{ano}"
+  backfill_inicio: "2021Q1"
+  trimestres_minimos_backfill: 20
+
+padrao:
+  receita_total:
+    tipo_fluxo: FLUXO_TRIMESTRAL
+    unidade: USD
+    derivar_q4: true
+    tags:
+      - { taxonomia: "us-gaap", tag: "RevenueFromContractWithCustomerExcludingAssessedTax" }
+      - { taxonomia: "us-gaap", tag: "Revenues" }
+      - { taxonomia: "us-gaap", tag: "SalesRevenueNet" }
+      - { taxonomia: "us-gaap", tag: "RevenueFromContractWithCustomerIncludingAssessedTax" }
+
+  lucro_bruto:
+    tipo_fluxo: FLUXO_TRIMESTRAL
+    unidade: USD
+    derivar_q4: true
+    observacao: "Obrigatório para Share_jusante (Sinal 4) via GrossProfit_TTM."
+    tags:
+      - { taxonomia: "us-gaap", tag: "GrossProfit" }
+
+  custo_mercadoria_vendida:
+    tipo_fluxo: FLUXO_TRIMESTRAL
+    unidade: USD
+    derivar_q4: true
+    observacao: "Necessário para cálculo de P2.4 (DIO_TTM) e derivação auxiliar de GrossProfit quando ausente."
+    tags:
+      - { taxonomia: "us-gaap", tag: "CostOfGoodsAndServicesSold" }
+      - { taxonomia: "us-gaap", tag: "CostOfRevenue" }
+      - { taxonomia: "us-gaap", tag: "CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization" }
+
+  estoques:
+    tipo_fluxo: SALDO
+    unidade: USD
+    derivar_q4: false
+    observacao: "Saldo de fim de período para P2.4 (DIO_TTM) em F5 (NVDA, AMD, MU, AVGO)."
+    tags:
+      - { taxonomia: "us-gaap", tag: "InventoryNet" }
+      - { taxonomia: "us-gaap", tag: "Inventories" }
+
+  capex_caixa:
+    tipo_fluxo: FLUXO_YTD
+    unidade: USD
+    derivar_q4: true
+    observacao: "Saída de caixa de CAPEX; sempre mantida separada de arrendamentos financeiros."
+    tags:
+      - { taxonomia: "us-gaap", tag: "PaymentsToAcquirePropertyPlantAndEquipment" }
+      - { taxonomia: "us-gaap", tag: "PaymentsToAcquireProductiveAssets" }
+      - { taxonomia: "us-gaap", tag: "PaymentsToAcquireMachineryAndEquipment" }
+
+  capex_arrendamento_financeiro:
+    tipo_fluxo: FLUXO_YTD
+    unidade: USD
+    derivar_q4: true
+    observacao: "Adições por arrendamento financeiro / capital lease; somada a capex_caixa para CAPEX_total."
+    tags:
+      - { taxonomia: "us-gaap", tag: "RightOfUseAssetObtainedInExchangeForFinanceLeaseLiability" }
+      - { taxonomia: "us-gaap", tag: "FinanceLeaseRightOfUseAssetAdditions" }
+      - { taxonomia: "us-gaap", tag: "CapitalLeaseObligationsIncurred" }
+
+  cfo:
+    tipo_fluxo: FLUXO_YTD
+    unidade: USD
+    derivar_q4: true
+    observacao: "Fluxo de caixa operacional para P4.1 (CAPEX/CFO) e exibição de FCF Margin."
+    tags:
+      - { taxonomia: "us-gaap", tag: "NetCashProvidedByUsedInOperatingActivities" }
+      - { taxonomia: "us-gaap", tag: "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations" }
+
+  depreciacao_amortizacao:
+    tipo_fluxo: FLUXO_YTD
+    unidade: USD
+    derivar_q4: true
+    observacao: "D&A para P4.3 (Depreciação / Receita); cruzar com vida_util_servidores."
+    tags:
+      - { taxonomia: "us-gaap", tag: "DepreciationDepletionAndAmortization" }
+      - { taxonomia: "us-gaap", tag: "DepreciationAndAmortization" }
+      - { taxonomia: "us-gaap", tag: "Depreciation" }
+
+  emissao_divida:
+    tipo_fluxo: FLUXO_YTD
+    unidade: USD
+    derivar_q4: true
+    observacao: "Entradas brutas de emissão de dívida no fluxo de financiamento (P4.4 / F3)."
+    tags:
+      - { taxonomia: "us-gaap", tag: "ProceedsFromIssuanceOfLongTermDebt" }
+      - { taxonomia: "us-gaap", tag: "ProceedsFromIssuanceOfDebt" }
+      - { taxonomia: "us-gaap", tag: "ProceedsFromDebtNetOfIssuanceCosts" }
+      - { taxonomia: "us-gaap", tag: "ProceedsFromIssuanceOfSeniorLongTermDebt" }
+
+  amortizacao_divida:
+    tipo_fluxo: FLUXO_YTD
+    unidade: USD
+    derivar_q4: true
+    observacao: "Pagamentos/amortizações de principal de dívida (emissão líquida = emissao_divida - amortizacao_divida)."
+    tags:
+      - { taxonomia: "us-gaap", tag: "RepaymentsOfLongTermDebt" }
+      - { taxonomia: "us-gaap", tag: "RepaymentsOfDebt" }
+      - { taxonomia: "us-gaap", tag: "RepaymentsOfSeniorDebt" }
+
+  rpo_total:
+    tipo_fluxo: SALDO
+    unidade: USD
+    derivar_q4: false
+    observacao: "Obrigações de desempenho remanescentes (P3.1, P3.4, P5.1); complementar com manual_inputs.yaml quando fora do XBRL."
+    tags:
+      - { taxonomia: "us-gaap", tag: "RevenueRemainingPerformanceObligation" }
+
+emissores:
+  MSFT:
+    capex_caixa:
+      - { taxonomia: "us-gaap", tag: "PaymentsToAcquirePropertyPlantAndEquipment" }
+    capex_arrendamento_financeiro:
+      - { taxonomia: "us-gaap", tag: "RightOfUseAssetObtainedInExchangeForFinanceLeaseLiability" }
+      - { taxonomia: "us-gaap", tag: "FinanceLeaseRightOfUseAssetAdditions" }
+    depreciacao_amortizacao:
+      - { taxonomia: "us-gaap", tag: "DepreciationAmortizationAndOther" }
+      - { taxonomia: "us-gaap", tag: "DepreciationDepletionAndAmortization" }
+
+  GOOGL:
+    capex_caixa:
+      - { taxonomia: "us-gaap", tag: "PaymentsToAcquirePropertyPlantAndEquipment" }
+    depreciacao_amortizacao:
+      - { taxonomia: "us-gaap", tag: "DepreciationDepletionAndAmortization" }
+      - { taxonomia: "us-gaap", tag: "Depreciation" }
+    custo_mercadoria_vendida:
+      - { taxonomia: "us-gaap", tag: "CostOfRevenue" }
+
+  AMZN:
+    capex_caixa:
+      - { taxonomia: "us-gaap", tag: "PaymentsToAcquirePropertyPlantAndEquipment" }
+      - { taxonomia: "us-gaap", tag: "PaymentsToAcquireProductiveAssets" }
+    capex_arrendamento_financeiro:
+      - { taxonomia: "us-gaap", tag: "RightOfUseAssetObtainedInExchangeForFinanceLeaseLiability" }
+      - { taxonomia: "us-gaap", tag: "CapitalLeaseObligationsIncurred" }
+    depreciacao_amortizacao:
+      - { taxonomia: "us-gaap", tag: "DepreciationDepletionAndAmortization" }
+      - { taxonomia: "us-gaap", tag: "DepreciationAndAmortization" }
+
+  META:
+    capex_caixa:
+      - { taxonomia: "us-gaap", tag: "PaymentsToAcquirePropertyPlantAndEquipment" }
+    capex_arrendamento_financeiro:
+      - { taxonomia: "us-gaap", tag: "RightOfUseAssetObtainedInExchangeForFinanceLeaseLiability" }
+      - { taxonomia: "us-gaap", tag: "FinanceLeasePrincipalPayments" }
+    depreciacao_amortizacao:
+      - { taxonomia: "us-gaap", tag: "DepreciationDepletionAndAmortization" }
+      - { taxonomia: "us-gaap", tag: "Depreciation" }
+
+  NVDA:
+    capex_caixa:
+      - { taxonomia: "us-gaap", tag: "PaymentsToAcquirePropertyPlantAndEquipment" }
+      - { taxonomia: "us-gaap", tag: "PaymentsToAcquireProductiveAssets" }
+    estoques:
+      - { taxonomia: "us-gaap", tag: "InventoryNet" }
+
+  AMD:
+    capex_caixa:
+      - { taxonomia: "us-gaap", tag: "PaymentsToAcquirePropertyPlantAndEquipment" }
+    estoques:
+      - { taxonomia: "us-gaap", tag: "InventoryNet" }
+
+  AVGO:
+    capex_caixa:
+      - { taxonomia: "us-gaap", tag: "PaymentsToAcquirePropertyPlantAndEquipment" }
+    estoques:
+      - { taxonomia: "us-gaap", tag: "InventoryNet" }
+
+  MU:
+    capex_caixa:
+      - { taxonomia: "us-gaap", tag: "PaymentsToAcquirePropertyPlantAndEquipment" }
+      - { taxonomia: "us-gaap", tag: "PaymentsToAcquireProductiveAssets" }
+    estoques:
+      - { taxonomia: "us-gaap", tag: "InventoryNet" }
+
+  ORCL:
+    capex_caixa:
+      - { taxonomia: "us-gaap", tag: "PaymentsToAcquirePropertyPlantAndEquipment" }
+    rpo_total:
+      - { taxonomia: "us-gaap", tag: "RevenueRemainingPerformanceObligation" }
+
+  CRWV:
+    capex_caixa:
+      - { taxonomia: "us-gaap", tag: "PaymentsToAcquirePropertyPlantAndEquipment" }
+      - { taxonomia: "us-gaap", tag: "PaymentsToAcquireProductiveAssets" }
+    capex_arrendamento_financeiro:
+      - { taxonomia: "us-gaap", tag: "RightOfUseAssetObtainedInExchangeForFinanceLeaseLiability" }
+    emissao_divida:
+      - { taxonomia: "us-gaap", tag: "ProceedsFromIssuanceOfLongTermDebt" }
+      - { taxonomia: "us-gaap", tag: "ProceedsFromIssuanceOfDebt" }
+
+  CRWD:
+    rpo_total:
+      - { taxonomia: "us-gaap", tag: "RevenueRemainingPerformanceObligation" }
+
+  PANW:
+    rpo_total:
+      - { taxonomia: "us-gaap", tag: "RevenueRemainingPerformanceObligation" }
+
+  NOW:
+    rpo_total:
+      - { taxonomia: "us-gaap", tag: "RevenueRemainingPerformanceObligation" }
+
+  CRM:
+    rpo_total:
+      - { taxonomia: "us-gaap", tag: "RevenueRemainingPerformanceObligation" }
