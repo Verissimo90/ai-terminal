@@ -1,0 +1,79 @@
+# AI Terminal - Tema escuro minimalista para leitura rápida de causalidade (MVP 1)
+
+[theme]
+base = "dark"
+primaryColor = "#2563EB"
+backgroundColor = "#0B1120"
+secondaryBackgroundColor = "#131C2E"
+codeBackgroundColor = "#131C2E"
+textColor = "#F1F5F9"
+linkColor = "#60A5FA"
+borderColor = "#263248"
+codeTextColor = "#CBD5E1"
+showWidgetBorder = true
+showSidebarBorder = true
+baseRadius = "6px"
+buttonRadius = "6px"
+paddingTop = "1rem"
+paddingBottom = "2rem"
+
+font = "'Inter':https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+headingFont = "'Inter':https://fonts.googleapis.com/css2?family=Inter:wght@600;700&display=swap"
+codeFont = "'JetBrains Mono':https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap"
+baseFontSize = 14
+baseFontWeight = 400
+codeFontSize = "13px"
+headingFontSizes = ["26px", "20px", "16px", "15px", "14px", "12px"]
+headingFontWeights = [700, 600, 600, 600, 500, 500]
+metricValueFontSize = "1.75rem"
+metricValueFontWeight = 700
+linkUnderline = false
+
+greenColor = "#34D399"
+redColor = "#F87171"
+yellowColor = "#FBBF24"
+orangeColor = "#FB923C"
+blueColor = "#60A5FA"
+violetColor = "#A78BFA"
+grayColor = "#94A3B8"
+
+chartCategoricalColors = [
+    "#60A5FA",
+    "#34D399",
+    "#FBBF24",
+    "#F87171",
+    "#A78BFA",
+    "#38BDF8",
+    "#FB923C",
+    "#94A3B8",
+    "#2DD4BF",
+    "#E879F9",
+    "#A3E635",
+    "#FDA4AF",
+]
+
+chartSequentialColors = [
+    "#0C4A6E",
+    "#075985",
+    "#0369A1",
+    "#0284C7",
+    "#0EA5E9",
+    "#38BDF8",
+    "#7DD3FC",
+    "#BAE6FD",
+    "#E0F2FE",
+    "#F0F9FF",
+]
+
+dataframeBorderColor = "#263248"
+dataframeHeaderBackgroundColor = "#131C2E"
+dataframeHeaderTextColor = "#F8FAFC"
+
+[theme.sidebar]
+backgroundColor = "#0B1120"
+secondaryBackgroundColor = "#131C2E"
+codeBackgroundColor = "#131C2E"
+textColor = "#F1F5F9"
+borderColor = "#263248"
+primaryColor = "#2563EB"
+linkColor = "#60A5FA"

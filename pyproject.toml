@@ -13,6 +13,7 @@ dependencies = [
     "pandas>=2.2.0",
     "requests>=2.31.0",
     "yfinance>=0.2.50",
+    "streamlit>=1.57.0",
 ]
 
 [project.optional-dependencies]

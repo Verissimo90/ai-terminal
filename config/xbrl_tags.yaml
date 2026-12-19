@@ -32,6 +32,14 @@ padrao:
     tags:
       - { taxonomia: "us-gaap", tag: "GrossProfit" }
 
+  lucro_operacional:
+    tipo_fluxo: FLUXO_TRIMESTRAL
+    unidade: USD
+    derivar_q4: true
+    observacao: "Lucro operacional GAAP (OpIncome) para acompanhamento dos hyperscalers."
+    tags:
+      - { taxonomia: "us-gaap", tag: "OperatingIncomeLoss" }
+
   custo_mercadoria_vendida:
     tipo_fluxo: FLUXO_TRIMESTRAL
     unidade: USD
