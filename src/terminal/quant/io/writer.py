@@ -19,9 +19,11 @@ from typing import Any, Iterator, Mapping, Sequence
 
 from terminal.quant.contracts import (
     CALC_VERSION,
+    MAX_VIZ_PAYLOAD_BYTES,
     QUANT_MUTABLE_TABLES,
     QUANT_TABLES,
     QUANT_VIEWS,
+    VIZ_IDS,
     QuantAuthorizerError,
     QuantDbSchemaError,
     QuantNondeterminismError,
@@ -259,6 +261,92 @@ class QuantWriter:
                                 f"existente={existing['row_sha256']}, novo={row['row_sha256']}."
                             )
                     skipped += 1
+
+        return written, skipped
+
+    def upsert_viz_payloads(
+        self,
+        rows: Sequence[Mapping[str, Any]],
+        *,
+        dry_run: bool = False,
+    ) -> tuple[int, int]:
+        """Executa ``UPSERT`` exclusivo em ``quant_viz_payload`` (única tabela isenta de append-only).
+
+        Valida ``viz_id`` e ``size_bytes <= 262144``. Se ``(asof_date, regime_version, source_sha256)``
+        já coincidir exatamente com o cache persistido, contabiliza como idempotente sem reescrever.
+        """
+        if not rows:
+            return 0, 0
+
+        upsert_sql = """
+            INSERT INTO quant_viz_payload (
+                viz_id, asof_date, regime_version, payload_json,
+                size_bytes, source_sha256, computed_at_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(viz_id) DO UPDATE SET
+                asof_date = excluded.asof_date,
+                regime_version = excluded.regime_version,
+                payload_json = excluded.payload_json,
+                size_bytes = excluded.size_bytes,
+                source_sha256 = excluded.source_sha256,
+                computed_at_utc = excluded.computed_at_utc
+        """
+        select_sql = """
+            SELECT asof_date, regime_version, source_sha256
+            FROM quant_viz_payload
+            WHERE viz_id = ?
+        """
+
+        written = 0
+        skipped = 0
+
+        for row in rows:
+            viz_id = str(row["viz_id"])
+            if viz_id not in VIZ_IDS:
+                raise QuantDbSchemaError(f"viz_id inválido para quant_viz_payload: {viz_id!r}")
+            size_b = int(row["size_bytes"])
+            if size_b < 2 or size_b > MAX_VIZ_PAYLOAD_BYTES:
+                raise QuantDbSchemaError(
+                    f"Payload {viz_id} excede limite contratual ({size_b} > {MAX_VIZ_PAYLOAD_BYTES} bytes)."
+                )
+
+        if dry_run:
+            for row in rows:
+                existing = self.execute_guarded(select_sql, [str(row["viz_id"])]).fetchone()
+                if (
+                    existing is not None
+                    and str(existing["asof_date"]) == str(row["asof_date"])
+                    and str(existing["regime_version"]) == str(row["regime_version"])
+                    and str(existing["source_sha256"]) == str(row["source_sha256"])
+                ):
+                    skipped += 1
+            return 0, skipped
+
+        with self.transaction():
+            for row in rows:
+                viz_id = str(row["viz_id"])
+                existing = self.execute_guarded(select_sql, [viz_id]).fetchone()
+                if (
+                    existing is not None
+                    and str(existing["asof_date"]) == str(row["asof_date"])
+                    and str(existing["regime_version"]) == str(row["regime_version"])
+                    and str(existing["source_sha256"]) == str(row["source_sha256"])
+                ):
+                    skipped += 1
+                    continue
+                self.execute_guarded(
+                    upsert_sql,
+                    [
+                        viz_id,
+                        str(row["asof_date"]),
+                        str(row["regime_version"]),
+                        str(row["payload_json"]),
+                        int(row["size_bytes"]),
+                        str(row["source_sha256"]),
+                        str(row["computed_at_utc"]),
+                    ],
+                )
+                written += 1
 
         return written, skipped
 

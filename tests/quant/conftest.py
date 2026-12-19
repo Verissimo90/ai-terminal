@@ -18,6 +18,7 @@ from terminal.quant.io.adapters_ro import DEFAULT_LIVE_DB_PATH, load_universe_co
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "4A: Bloco 4A — Fundação estatística, coleta 5a, fatores e M1-M5")
     config.addinivalue_line("markers", "4B: Bloco 4B — Regimes determinísticos, pré-registro, Camada 3 e kill-switch")
+    config.addinivalue_line("markers", "4C: Bloco 4C — Validação prospectiva, cache de UI, run-daily e aba Streamlit")
 
 
 def make_trading_dates(start: str, end: str) -> list[str]:

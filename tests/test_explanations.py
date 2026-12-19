@@ -622,7 +622,7 @@ def test_streamlit_apptest_smoke_fourth_tab_and_under_3s() -> None:
     at = AppTest.from_file(str(STREAMLIT_APP_PATH), default_timeout=10).run()
     initial_elapsed = time.perf_counter() - t0
     assert not at.exception
-    assert len(at.tabs) == 5
+    assert len(at.tabs) == 6
     assert initial_elapsed < 3.0, f"Carga inicial excedeu 3s: {initial_elapsed:.2f}s"
 
     # Abre a 5ª aba ("Leitura & Glossário") via session_state da chave mvp1_tabs

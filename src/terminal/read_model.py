@@ -1269,6 +1269,96 @@ def load_mvp2_series(db_path: Path | str = DEFAULT_DB_PATH) -> dict[str, pd.Data
         conn.close()
 
 
+def _empty_quant_payloads() -> dict[str, Any]:
+    return {
+        "has_data": False,
+        "asof_date": None,
+        "regime_version": None,
+        "payloads": {},
+        "sizes_bytes": {},
+        "ks_state": {},
+        "ks_active_triggers": [],
+        "ks_active": False,
+    }
+
+
+def get_quant_payloads(
+    db_path: Path | str = DEFAULT_DB_PATH,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> dict[str, Any]:
+    """Lê exclusivamente os payloads pré-computados da camada quant (máx. 2 queries SQL, 100% read-only).
+
+    Orçamento contratual (§2.4 SPEC_QUANT.md):
+    1. ``SELECT viz_id, asof_date, regime_version, payload_json, size_bytes FROM quant_viz_payload``
+    2. ``SELECT trigger_code, last_action FROM v_quant_ks_state``
+
+    Retrocompatível: se ``quant_viz_payload`` estiver ausente ou vazia, retorna estrutura vazia sem erro.
+    """
+    owns_conn = conn is None
+    ro_conn = open_readonly_connection(db_path) if owns_conn else conn
+    try:
+        try:
+            viz_rows = ro_conn.execute(
+                "SELECT viz_id, asof_date, regime_version, payload_json, size_bytes FROM quant_viz_payload"
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return _empty_quant_payloads()
+
+        if not viz_rows:
+            try:
+                ks_rows = ro_conn.execute(
+                    "SELECT trigger_code, last_action FROM v_quant_ks_state"
+                ).fetchall()
+            except sqlite3.OperationalError:
+                ks_rows = []
+            ks_state = {str(r["trigger_code"]): str(r["last_action"]) for r in ks_rows}
+            ks_active_triggers = sorted(k for k, v in ks_state.items() if v == "TRIP")
+            out_empty = _empty_quant_payloads()
+            out_empty["ks_state"] = ks_state
+            out_empty["ks_active_triggers"] = ks_active_triggers
+            out_empty["ks_active"] = len(ks_active_triggers) > 0
+            return out_empty
+
+        try:
+            ks_rows = ro_conn.execute(
+                "SELECT trigger_code, last_action FROM v_quant_ks_state"
+            ).fetchall()
+        except sqlite3.OperationalError:
+            ks_rows = []
+
+        payloads: dict[str, dict[str, Any]] = {}
+        sizes_bytes: dict[str, int] = {}
+        asof_dates: list[str] = []
+        regime_version: str | None = None
+
+        for r in viz_rows:
+            vid = str(r["viz_id"])
+            payloads[vid] = _safe_json_loads(r["payload_json"])
+            sizes_bytes[vid] = int(r["size_bytes"] or 0)
+            if r["asof_date"]:
+                asof_dates.append(str(r["asof_date"]))
+            if regime_version is None and r["regime_version"]:
+                regime_version = str(r["regime_version"])
+
+        ks_state = {str(r["trigger_code"]): str(r["last_action"]) for r in ks_rows}
+        ks_active_triggers = sorted(k for k, v in ks_state.items() if v == "TRIP")
+
+        return {
+            "has_data": len(payloads) > 0,
+            "asof_date": max(asof_dates) if asof_dates else None,
+            "regime_version": regime_version,
+            "payloads": payloads,
+            "sizes_bytes": sizes_bytes,
+            "ks_state": ks_state,
+            "ks_active_triggers": ks_active_triggers,
+            "ks_active": len(ks_active_triggers) > 0,
+        }
+    finally:
+        if owns_conn:
+            ro_conn.close()
+
+
 def load_terminal_snapshot(
     db_path: Path | str = DEFAULT_DB_PATH,
     *,

@@ -529,12 +529,12 @@ def test_streamlit_apptest_in_sample_vs_prospectivo_and_empty_db(tmp_path: Path,
     streamlit_testing = pytest.importorskip("streamlit.testing.v1")
     AppTest = streamlit_testing.AppTest
 
-    # 1. Banco sem evaluate-mvp2: renderiza todas as 5 abas sem exceção
+    # 1. Banco sem evaluate-mvp2: renderiza todas as 6 abas sem exceção
     empty_db = _create_temp_migrated_db(tmp_path, "empty_ui.db")
     monkeypatch.setenv("TERMINAL_DB_PATH", str(empty_db))
     at_empty = AppTest.from_file(str(STREAMLIT_APP_PATH), default_timeout=10).run()
     assert not at_empty.exception
-    assert len(at_empty.tabs) == 5
+    assert len(at_empty.tabs) == 6
     assert any("Scorecard MVP 2 ainda não populado" in (w.proto.title or "") or "evaluate-mvp2" in w.value for w in at_empty.warning)
 
     # 2. Banco com 2 snapshots: 2027-01-15 (PROSPECTIVO) e 2026-12-19 (IN-SAMPLE com manuais faltantes)
@@ -572,7 +572,7 @@ def test_streamlit_apptest_smoke_all_5_tabs_under_3s(monkeypatch: pytest.MonkeyP
     at = AppTest.from_file(str(STREAMLIT_APP_PATH), default_timeout=10).run()
     initial_elapsed = time.perf_counter() - t0
     assert not at.exception
-    assert len(at.tabs) == 5
+    assert len(at.tabs) == 6
     assert initial_elapsed < 3.0, f"Carga inicial excedeu 3.0s: {initial_elapsed:.2f}s"
 
     # Valida conteúdo da 1ª aba (Scorecard & Tese)

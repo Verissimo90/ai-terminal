@@ -56,6 +56,7 @@ from terminal.quant.contracts import (
     WILSON_Z_95,
     WINDOW_DESCRIPTIVE,
     WINDOW_VALIDATED,
+    QuantArgsError,
     QuantPreregMismatchError,
     utc_now_iso,
 )
@@ -621,19 +622,37 @@ def register_preregistration(
         )
 
     ts_utc = utc_now_iso()
-    log_row = {
-        "entry_type": "PREREG",
-        "tag": str(tag),
-        "regime_version": regime_version,
-        "signal_version": signal_version,
-        "preregistration_sha256": sha,
-        "supersedes_sha256": supersedes_sha256,
-        "deploy_date": None,
-        "frozen_asof": frozen_asof,
-        "git_commit": git_commit,
-        "created_at_utc": ts_utc,
-        "notes": notes,
-    }
+    log_rows: list[dict[str, Any]] = [
+        {
+            "entry_type": "PREREG",
+            "tag": str(tag),
+            "regime_version": regime_version,
+            "signal_version": signal_version,
+            "preregistration_sha256": sha,
+            "supersedes_sha256": supersedes_sha256,
+            "deploy_date": None,
+            "frozen_asof": frozen_asof,
+            "git_commit": git_commit,
+            "created_at_utc": ts_utc,
+            "notes": notes,
+        }
+    ]
+    if supersedes_sha256 is not None:
+        log_rows.append(
+            {
+                "entry_type": "SUPERSEDE",
+                "tag": str(tag),
+                "regime_version": regime_version,
+                "signal_version": signal_version,
+                "preregistration_sha256": sha,
+                "supersedes_sha256": str(supersedes_sha256),
+                "deploy_date": None,
+                "frozen_asof": frozen_asof,
+                "git_commit": git_commit,
+                "created_at_utc": ts_utc,
+                "notes": notes or f"Supersedes {supersedes_sha256}",
+            }
+        )
     reg_rows = [
         {
             "regime_version": regime_version,
@@ -662,7 +681,7 @@ def register_preregistration(
 
     w_log, s_log = writer.insert_rows_idempotent(
         "preregistration_log",
-        [log_row],
+        log_rows,
         pk_cols=["entry_type", "tag", "preregistration_sha256"],
         dry_run=dry_run,
         check_sha256=False,
@@ -682,6 +701,24 @@ def register_preregistration(
         check_sha256=False,
     )
 
+    invalidated_events: list[str] = []
+    w_inv = 0
+    s_inv = 0
+    if supersedes_sha256 is not None:
+        from terminal.quant.validation.events import invalidate_pending_events_on_supersede
+
+        sup_res = invalidate_pending_events_on_supersede(
+            writer,
+            old_sha256=str(supersedes_sha256),
+            new_sha256=sha,
+            close_date=frozen_asof,
+            computed_at_utc=ts_utc,
+            dry_run=dry_run,
+        )
+        w_inv = int(sup_res["rows_written"])
+        s_inv = int(sup_res["rows_skipped_idempotent"])
+        invalidated_events = list(sup_res["invalidated_event_ids"])
+
     rows_written: dict[str, int] = {}
     if w_log > 0:
         rows_written["preregistration_log"] = w_log
@@ -689,6 +726,8 @@ def register_preregistration(
         rows_written["regime_definitions"] = w_reg
     if w_par > 0:
         rows_written["quant_param_frozen"] = w_par
+    if w_inv > 0:
+        rows_written["quant_event_outcome"] = w_inv
 
     return {
         "preregistration_sha256": sha,
@@ -697,10 +736,72 @@ def register_preregistration(
         "frozen_asof": frozen_asof,
         "tag": str(tag),
         "supersedes": supersedes_sha256,
+        "invalidated_pending_events": invalidated_events,
         "n_regime_definitions": len(reg_rows),
         "n_param_frozen": len(param_rows),
         "rows_written": rows_written,
-        "rows_skipped_idempotent": s_log + s_reg + s_par,
+        "rows_skipped_idempotent": s_log + s_reg + s_par + s_inv,
+    }
+
+
+def register_deploy(
+    writer: QuantWriter,
+    *,
+    tag: str,
+    deploy_date: str,
+    regime_version: str = REGIME_VERSION,
+    git_commit: str | None = None,
+    notes: str | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Registra linha ``DEPLOY`` em ``preregistration_log`` após validar integridade do pré-registro (§4.1)."""
+    clean_tag = str(tag or "").strip()
+    if not clean_tag:
+        raise QuantArgsError("Argumento obrigatório ausente: --tag.")
+
+    report = verify_preregistration_integrity(writer.conn, regime_version=regime_version)
+    if not report.ok or report.expected_sha256 is None or report.frozen_asof is None:
+        raise QuantPreregMismatchError(
+            report.reason or f"Pré-registro inválido ou ausente para '{regime_version}'."
+        )
+
+    if str(deploy_date) < str(report.frozen_asof):
+        raise QuantArgsError(
+            f"--date ({deploy_date}) não pode ser anterior a frozen_asof ({report.frozen_asof})."
+        )
+
+    ts_utc = utc_now_iso()
+    deploy_row = {
+        "entry_type": "DEPLOY",
+        "tag": clean_tag,
+        "regime_version": regime_version,
+        "signal_version": report.signal_version or SIGNAL_VERSION,
+        "preregistration_sha256": str(report.expected_sha256),
+        "supersedes_sha256": None,
+        "deploy_date": str(deploy_date),
+        "frozen_asof": str(report.frozen_asof),
+        "git_commit": git_commit,
+        "created_at_utc": ts_utc,
+        "notes": notes,
+    }
+    w_dep, s_dep = writer.insert_rows_idempotent(
+        "preregistration_log",
+        [deploy_row],
+        pk_cols=["entry_type", "tag", "preregistration_sha256"],
+        dry_run=dry_run,
+        check_sha256=False,
+    )
+    rows_written = {"preregistration_log": w_dep} if w_dep > 0 else {}
+    return {
+        "entry_type": "DEPLOY",
+        "tag": clean_tag,
+        "deploy_date": str(deploy_date),
+        "regime_version": regime_version,
+        "signal_version": report.signal_version or SIGNAL_VERSION,
+        "frozen_asof": str(report.frozen_asof),
+        "preregistration_sha256": str(report.expected_sha256),
+        "rows_written": rows_written,
+        "rows_skipped_idempotent": s_dep,
     }
 
 

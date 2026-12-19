@@ -1,5 +1,6 @@
-"""CLI da Camada Quantitativa (Blocos 4A e 4B): collect, coverage, factors, metrics,
-preregister, regime, killswitch, ceiling, verify, status.
+"""CLI da Camada Quantitativa (Blocos 4A, 4B e 4C): collect, coverage, factors, metrics,
+preregister, regime, killswitch, ceiling, events, validate, snapshot, deploy, run-daily,
+verify, status.
 
 Contratos (§2.1–§2.3 SPEC_QUANT.md):
 - ``stdout`` emite sempre um único JSON no envelope ``quant.cli.v1``.
@@ -83,15 +84,24 @@ from terminal.quant.stats.ortho import (
 from terminal.quant.stats.universe import (
     build_stitched_prices,
     compute_basket_returns,
+    compute_central_ew_returns,
     compute_simple_returns,
 )
+from terminal.quant.validation.events import (
+    close_due_events,
+    open_events_for_transitions,
+)
+from terminal.quant.validation.neff import build_neff_daily_rows
+from terminal.quant.validation.status import compute_validation_summary
 from terminal.quant.versioning import (
     generate_prereg_document,
     load_and_validate_prereg_file,
+    register_deploy,
     register_preregistration,
     verify_preregistration_integrity,
     write_prereg_file,
 )
+from terminal.quant.viz.payloads import build_all_viz_payload_rows
 
 DEFAULT_GOLDEN_DIR = DEFAULT_LIVE_DB_PATH.parent.parent / "tests" / "quant" / "golden"
 DB_SIZE_WARN_MB = 100.0
@@ -1248,11 +1258,552 @@ def _cmd_ceiling(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def _cmd_events(args: argparse.Namespace, *, config_path: Path | None = None) -> dict[str, Any]:
+    asof_date = _validate_iso_date(args.asof, "--asof")
+    backfill_from_raw = getattr(args, "backfill_from", None)
+    backfill_from = _validate_iso_date(backfill_from_raw, "--backfill-from") if backfill_from_raw else None
+    if backfill_from is not None and backfill_from > asof_date:
+        raise QuantArgsError(f"--backfill-from ({backfill_from}) não pode ser posterior a --asof ({asof_date}).")
+
+    flag_open = bool(getattr(args, "open", False))
+    flag_close = bool(getattr(args, "close", False))
+    if not flag_open and not flag_close:
+        flag_open = True
+        flag_close = True
+
+    dry_run = bool(getattr(args, "dry_run", False))
+    universe = load_universe_config(config_path)
+
+    with QuantWriter.open(args.db, verify_schema=True) as writer:
+        layer_a_cal = load_layer_a_calendar(writer.conn)
+        _validate_asof_spx_calendar(asof_date, layer_a_cal)
+
+        prereg_report = verify_preregistration_integrity(writer.conn, regime_version=REGIME_VERSION)
+        if not prereg_report.ok or prereg_report.expected_sha256 is None:
+            ks_written = _trip_ks5_on_prereg_failure(
+                writer,
+                asof_date=asof_date,
+                prereg_report=prereg_report,
+                dry_run=dry_run,
+            )
+            return {
+                "asof": asof_date,
+                "exit_code": int(ExitCode.PREREG_MISMATCH),
+                "preregistration_sha256": prereg_report.expected_sha256,
+                "rows_written": ks_written,
+                "rows_skipped_idempotent": 0,
+                "warnings": [],
+                "errors": [
+                    {
+                        "code": "PREREG_MISMATCH",
+                        "detail": prereg_report.reason or "Integridade de pré-registro violada (KS5_PREREG).",
+                    }
+                ],
+                "result": {
+                    "ks5_tripped": prereg_report.expected_sha256 is not None,
+                    "expected_sha256": prereg_report.expected_sha256,
+                    "computed_sha256": prereg_report.computed_sha256,
+                },
+            }
+
+        rows_written: dict[str, int] = {}
+        skipped_total = 0
+        opened_out: dict[str, Any] | None = None
+        closed_out: dict[str, Any] | None = None
+        ts_utc = utc_now_iso()
+
+        if flag_open:
+            opened_out = open_events_for_transitions(
+                writer,
+                asof_date=asof_date,
+                regime_version=REGIME_VERSION,
+                signal_version=prereg_report.signal_version or SIGNAL_VERSION,
+                preregistration_sha256=str(prereg_report.expected_sha256),
+                backfill_from=backfill_from,
+                history_scope="VALIDATED",
+                computed_at_utc=ts_utc,
+                dry_run=dry_run,
+            )
+            if opened_out["rows_written"] > 0:
+                rows_written["quant_event"] = int(opened_out["rows_written"])
+            skipped_total += int(opened_out["rows_skipped_idempotent"])
+
+        if flag_close:
+            bundle = _load_stitched_bundle(writer.conn, universe, asof_date)
+            stitched = bundle["stitched_prices"]
+            calendar = bundle["calendar"]
+            eligible_tickers = _resolve_eligible_tickers(
+                writer.conn, asof_date, stitched, universe.all_tickers, calendar
+            )
+            asset_rets = compute_simple_returns(stitched)
+            basket_bundle = compute_basket_returns(
+                stitched, universe.basket_members, eligible_tickers=eligible_tickers
+            )
+            cew_rets = compute_central_ew_returns(basket_bundle.returns, universe.central_baskets)
+            rsp_rets = (
+                asset_rets["RSP"]
+                if "RSP" in asset_rets.columns
+                else cew_rets.mul(float("nan"))
+            )
+
+            # Calcula ret63 apenas nas datas necessárias para eventos E3 pendentes (performance O(k))
+            pending_e3 = writer.conn.execute(
+                """
+                SELECT e.open_date, e.horizon_h
+                FROM quant_event e
+                LEFT JOIN quant_event_outcome o ON o.event_id = e.event_id
+                WHERE e.regime_version = ?
+                  AND e.event_type = 'E3_ROTACAO'
+                  AND e.open_date <= ?
+                  AND o.event_id IS NULL
+                """,
+                (REGIME_VERSION, asof_date),
+            ).fetchall()
+            cal_pos = {d: i for i, d in enumerate(calendar)}
+            e3_dates_needed: set[str] = set()
+            for r_e3 in pending_e3:
+                od = str(r_e3["open_date"])
+                h = int(r_e3["horizon_h"])
+                if od in cal_pos and (cal_pos[od] + h) < len(calendar):
+                    e3_dates_needed.add(od)
+                    e3_dates_needed.add(calendar[cal_pos[od] + h])
+
+            if e3_dates_needed:
+                ordered_e3_dates = [d for d in calendar if d in e3_dates_needed]
+                _, ret63_df = compute_daily_state_series(
+                    prices_df=stitched,
+                    asset_returns_df=asset_rets,
+                    basket_returns_df=basket_bundle.returns,
+                    basket_members=universe.basket_members,
+                    all_baskets=universe.all_baskets,
+                    central_baskets=universe.central_baskets,
+                    eligible_tickers=eligible_tickers,
+                    target_dates=ordered_e3_dates,
+                )
+            else:
+                ret63_df = basket_bundle.returns.iloc[0:0]
+
+            closed_out = close_due_events(
+                writer,
+                asof_date=asof_date,
+                calendar=calendar,
+                cew_returns=cew_rets,
+                rsp_returns=rsp_rets,
+                ret63_df=ret63_df,
+                frozen_params=prereg_report.params,
+                regime_version=REGIME_VERSION,
+                computed_at_utc=ts_utc,
+                dry_run=dry_run,
+            )
+            if closed_out["rows_written"] > 0:
+                rows_written["quant_event_outcome"] = int(closed_out["rows_written"])
+            skipped_total += int(closed_out["rows_skipped_idempotent"])
+
+    return {
+        "asof": asof_date,
+        "exit_code": int(ExitCode.OK),
+        "preregistration_sha256": prereg_report.expected_sha256,
+        "rows_written": rows_written,
+        "rows_skipped_idempotent": skipped_total,
+        "warnings": [],
+        "result": {
+            "open_enabled": flag_open,
+            "close_enabled": flag_close,
+            "opened": opened_out,
+            "closed": closed_out,
+        },
+    }
+
+
+def _cmd_validate(args: argparse.Namespace, *, config_path: Path | None = None) -> dict[str, Any]:
+    asof_date = _validate_iso_date(args.asof, "--asof")
+    dry_run = bool(getattr(args, "dry_run", False))
+    universe = load_universe_config(config_path)
+
+    with QuantWriter.open(args.db, verify_schema=True) as writer:
+        layer_a_cal = load_layer_a_calendar(writer.conn)
+        _validate_asof_spx_calendar(asof_date, layer_a_cal)
+
+        prereg_report = verify_preregistration_integrity(writer.conn, regime_version=REGIME_VERSION)
+        if not prereg_report.ok or prereg_report.expected_sha256 is None:
+            ks_written = _trip_ks5_on_prereg_failure(
+                writer,
+                asof_date=asof_date,
+                prereg_report=prereg_report,
+                dry_run=dry_run,
+            )
+            return {
+                "asof": asof_date,
+                "exit_code": int(ExitCode.PREREG_MISMATCH),
+                "preregistration_sha256": prereg_report.expected_sha256,
+                "rows_written": ks_written,
+                "rows_skipped_idempotent": 0,
+                "warnings": [],
+                "errors": [
+                    {
+                        "code": "PREREG_MISMATCH",
+                        "detail": prereg_report.reason or "Integridade de pré-registro violada (KS5_PREREG).",
+                    }
+                ],
+                "result": {
+                    "ks5_tripped": prereg_report.expected_sha256 is not None,
+                    "expected_sha256": prereg_report.expected_sha256,
+                    "computed_sha256": prereg_report.computed_sha256,
+                },
+            }
+
+        bundle = _load_stitched_bundle(writer.conn, universe, asof_date)
+        stitched = bundle["stitched_prices"]
+        calendar = bundle["calendar"]
+        validated_start = bundle["validated_start"]
+        eligible_tickers = _resolve_eligible_tickers(
+            writer.conn, asof_date, stitched, universe.all_tickers, calendar
+        )
+        basket_bundle = compute_basket_returns(
+            stitched, universe.basket_members, eligible_tickers=eligible_tickers
+        )
+        cew_rets = compute_central_ew_returns(basket_bundle.returns, universe.central_baskets)
+        if validated_start is not None:
+            cew_val = cew_rets.loc[[d for d in cew_rets.index if str(d) >= validated_start and str(d) <= asof_date]]
+            cew_series = cew_val if int(cew_val.notna().sum()) >= 1 else cew_rets
+        else:
+            cew_series = cew_rets
+
+        # VOL_C e CORR_C lidos de quant_regime_daily (VALIDATED preferencial; fallback DESCRIPTIVE)
+        reg_state_rows = writer.conn.execute(
+            """
+            SELECT state_json
+            FROM quant_regime_daily
+            WHERE regime_version = ? AND history_scope = 'VALIDATED' AND asof_date <= ?
+            ORDER BY asof_date ASC
+            """,
+            (REGIME_VERSION, asof_date),
+        ).fetchall()
+        if not reg_state_rows:
+            reg_state_rows = writer.conn.execute(
+                """
+                SELECT state_json
+                FROM quant_regime_daily
+                WHERE regime_version = ? AND history_scope = 'DESCRIPTIVE' AND asof_date <= ?
+                ORDER BY asof_date ASC
+                """,
+                (REGIME_VERSION, asof_date),
+            ).fetchall()
+
+        vol_c_vals: list[float] = []
+        corr_c_vals: list[float] = []
+        for r in reg_state_rows:
+            st = json.loads(str(r["state_json"])) if r["state_json"] else {}
+            if st.get("VOL_C") is not None:
+                vol_c_vals.append(float(st["VOL_C"]))
+            if st.get("CORR_C") is not None:
+                corr_c_vals.append(float(st["CORR_C"]))
+
+        neff_rows, neff_summary = build_neff_daily_rows(
+            asof_date=asof_date,
+            series_map={
+                "CENTRAL_EW_RET": cew_series.to_numpy(dtype=float),
+                "VOL_C": vol_c_vals,
+                "CORR_C": corr_c_vals,
+            },
+            regime_version=REGIME_VERSION,
+        )
+
+        val_out = compute_validation_summary(
+            writer.conn,
+            asof_date=asof_date,
+            frozen_params=prereg_report.params,
+            preregistration_sha256=str(prereg_report.expected_sha256),
+            regime_version=REGIME_VERSION,
+        )
+
+        w_neff, s_neff = writer.insert_rows_idempotent(
+            "quant_neff_daily",
+            neff_rows,
+            pk_cols=["asof_date", "regime_version", "series_code"],
+            dry_run=dry_run,
+            check_sha256=True,
+        )
+        w_val, s_val = writer.insert_rows_idempotent(
+            "quant_validation_summary",
+            val_out["rows"],
+            pk_cols=["asof_date", "regime_version", "event_type"],
+            dry_run=dry_run,
+            check_sha256=True,
+        )
+
+    rows_written: dict[str, int] = {}
+    if w_neff > 0:
+        rows_written["quant_neff_daily"] = w_neff
+    if w_val > 0:
+        rows_written["quant_validation_summary"] = w_val
+
+    assessment = val_out["assessment"]
+    return {
+        "asof": asof_date,
+        "exit_code": int(ExitCode.OK),
+        "preregistration_sha256": prereg_report.expected_sha256,
+        "rows_written": rows_written,
+        "rows_skipped_idempotent": s_neff + s_val,
+        "warnings": [],
+        "result": {
+            "reliability_status": assessment.reliability_status,
+            "n_pregoes_oos": assessment.n_pregoes_oos,
+            "n_trimestres_oos": assessment.n_trimestres_oos,
+            "complete_oos_quarters": list(assessment.complete_oos_quarters),
+            "criteria": assessment.criteria,
+            "neff_daily": neff_summary,
+            "events_summary": val_out["per_type"],
+        },
+    }
+
+
+def _cmd_snapshot(args: argparse.Namespace, *, config_path: Path | None = None) -> dict[str, Any]:
+    asof_date = _validate_iso_date(args.asof, "--asof")
+    dry_run = bool(getattr(args, "dry_run", False))
+    universe = load_universe_config(config_path)
+
+    with QuantWriter.open(args.db, verify_schema=True) as writer:
+        layer_a_cal = load_layer_a_calendar(writer.conn)
+        _validate_asof_spx_calendar(asof_date, layer_a_cal)
+
+        prereg_report = verify_preregistration_integrity(writer.conn, regime_version=REGIME_VERSION)
+        if not prereg_report.ok:
+            ks_written = _trip_ks5_on_prereg_failure(
+                writer,
+                asof_date=asof_date,
+                prereg_report=prereg_report,
+                dry_run=dry_run,
+            )
+            return {
+                "asof": asof_date,
+                "exit_code": int(ExitCode.PREREG_MISMATCH),
+                "preregistration_sha256": prereg_report.expected_sha256,
+                "rows_written": ks_written,
+                "rows_skipped_idempotent": 0,
+                "warnings": [],
+                "errors": [
+                    {
+                        "code": "PREREG_MISMATCH",
+                        "detail": prereg_report.reason or "Integridade de pré-registro violada (KS5_PREREG).",
+                    }
+                ],
+                "result": {
+                    "ks5_tripped": prereg_report.expected_sha256 is not None,
+                    "expected_sha256": prereg_report.expected_sha256,
+                    "computed_sha256": prereg_report.computed_sha256,
+                },
+            }
+
+        payload_rows = build_all_viz_payload_rows(
+            writer.conn,
+            asof_date=asof_date,
+            universe=universe,
+            frozen_params=prereg_report.params,
+            preregistration_sha256=prereg_report.expected_sha256,
+            regime_version=REGIME_VERSION,
+        )
+        written, skipped = writer.upsert_viz_payloads(payload_rows, dry_run=dry_run)
+
+    rows_written = {"quant_viz_payload": written} if written > 0 else {}
+    sizes = {
+        r["viz_id"]: {
+            "asof_date": r["asof_date"],
+            "size_bytes": int(r["size_bytes"]),
+            "source_sha256": r["source_sha256"],
+        }
+        for r in payload_rows
+    }
+    total_bytes = sum(int(r["size_bytes"]) for r in payload_rows)
+    return {
+        "asof": asof_date,
+        "exit_code": int(ExitCode.OK),
+        "preregistration_sha256": prereg_report.expected_sha256,
+        "rows_written": rows_written,
+        "rows_skipped_idempotent": skipped,
+        "warnings": [],
+        "result": {
+            "payloads": sizes,
+            "total_size_bytes": total_bytes,
+            "n_payloads": len(payload_rows),
+        },
+    }
+
+
+def _cmd_deploy(args: argparse.Namespace) -> dict[str, Any]:
+    tag = getattr(args, "tag", None)
+    deploy_date = _validate_iso_date(getattr(args, "date", None), "--date")
+    dry_run = bool(getattr(args, "dry_run", False))
+    git_commit = getattr(args, "git_commit", None)
+    notes = getattr(args, "notes", None)
+
+    with QuantWriter.open(args.db, verify_schema=True) as writer:
+        dep_out = register_deploy(
+            writer,
+            tag=str(tag or ""),
+            deploy_date=deploy_date,
+            regime_version=REGIME_VERSION,
+            git_commit=git_commit,
+            notes=notes,
+            dry_run=dry_run,
+        )
+
+    return {
+        "asof": dep_out["deploy_date"],
+        "exit_code": int(ExitCode.OK),
+        "preregistration_sha256": dep_out["preregistration_sha256"],
+        "rows_written": dep_out["rows_written"],
+        "rows_skipped_idempotent": dep_out["rows_skipped_idempotent"],
+        "warnings": [],
+        "result": {
+            "entry_type": dep_out["entry_type"],
+            "tag": dep_out["tag"],
+            "deploy_date": dep_out["deploy_date"],
+            "regime_version": dep_out["regime_version"],
+            "signal_version": dep_out["signal_version"],
+            "frozen_asof": dep_out["frozen_asof"],
+            "preregistration_sha256": dep_out["preregistration_sha256"],
+        },
+    }
+
+
+_NON_FATAL_STEP_CODES: frozenset[int] = frozenset(
+    {int(ExitCode.OK), int(ExitCode.INCOMPLETO), int(ExitCode.KILLSWITCH)}
+)
+
+
+def _cmd_run_daily(args: argparse.Namespace, *, config_path: Path | None = None) -> dict[str, Any]:
+    """Orquestra verify -> factors -> metrics -> regime -> killswitch -> ceiling -> events -> validate -> snapshot."""
+    asof_date = _validate_iso_date(args.asof, "--asof")
+    dry_run = bool(getattr(args, "dry_run", False))
+    skip_verify = bool(getattr(args, "skip_verify", False))
+    anchor_date = getattr(args, "anchor", None) or "2026-12-19"
+    golden_dir = getattr(args, "golden_dir", None)
+    migrations_dir = getattr(args, "migrations_dir", None)
+    scope_arg = str(getattr(args, "scope", None) or "validated").strip().lower()
+
+    def _step_ns(**overrides: Any) -> argparse.Namespace:
+        base: dict[str, Any] = {
+            "db": args.db,
+            "asof": asof_date,
+            "dry_run": dry_run,
+            "run_id": getattr(args, "run_id", None),
+            "scope": scope_arg,
+            "basket": None,
+            "backfill_from": None,
+            "rearm": None,
+            "reason": None,
+            "anchor": anchor_date,
+            "golden_dir": golden_dir,
+            "migrations_dir": migrations_dir,
+            "open": True,
+            "close": True,
+        }
+        base.update(overrides)
+        return argparse.Namespace(**base)
+
+    pipeline: list[tuple[str, Callable[[], dict[str, Any]]]] = []
+    if not skip_verify:
+        pipeline.append(("verify", lambda: _cmd_verify(_step_ns(asof=anchor_date))))
+    pipeline.extend(
+        [
+            ("factors", lambda: _cmd_factors(_step_ns(), config_path=config_path)),
+            ("metrics", lambda: _cmd_metrics(_step_ns(), config_path=config_path)),
+            ("regime", lambda: _cmd_regime(_step_ns(), config_path=config_path)),
+            ("killswitch", lambda: _cmd_killswitch(_step_ns(), config_path=config_path)),
+            ("ceiling", lambda: _cmd_ceiling(_step_ns())),
+            ("events", lambda: _cmd_events(_step_ns(), config_path=config_path)),
+            ("validate", lambda: _cmd_validate(_step_ns(), config_path=config_path)),
+            ("snapshot", lambda: _cmd_snapshot(_step_ns(), config_path=config_path)),
+        ]
+    )
+
+    step_reports: list[dict[str, Any]] = []
+    collected_codes: list[int] = [int(ExitCode.OK)]
+    agg_written: dict[str, int] = {}
+    agg_skipped = 0
+    agg_warnings: list[dict[str, Any]] = []
+    agg_errors: list[dict[str, Any]] = []
+    prereg_sha: str | None = None
+    stopped_at: str | None = None
+
+    for step_name, fn in pipeline:
+        t_step = time.perf_counter()
+        try:
+            out = fn()
+            s_code = int(out["exit_code"])
+            s_written = dict(out.get("rows_written") or {})
+            s_skipped = int(out.get("rows_skipped_idempotent") or 0)
+            s_warns = list(out.get("warnings") or [])
+            s_errs = list(out.get("errors") or [])
+            if out.get("preregistration_sha256"):
+                prereg_sha = str(out["preregistration_sha256"])
+        except QuantError as exc:
+            s_code = int(exc.exit_code)
+            s_written = {}
+            s_skipped = 0
+            s_warns = []
+            s_errs = [{"code": exc.error_code, "detail": f"[{step_name}] {exc}"}]
+        except Exception as exc:
+            s_code = int(ExitCode.UNEXPECTED)
+            s_written = {}
+            s_skipped = 0
+            s_warns = []
+            s_errs = [{"code": type(exc).__name__, "detail": f"[{step_name}] {exc}"}]
+
+        s_ms = int((time.perf_counter() - t_step) * 1000)
+        collected_codes.append(s_code)
+        for tbl, cnt in s_written.items():
+            agg_written[tbl] = agg_written.get(tbl, 0) + int(cnt)
+        agg_skipped += s_skipped
+        for w in s_warns:
+            agg_warnings.append({"step": step_name, **dict(w)})
+        for e in s_errs:
+            agg_errors.append({"step": step_name, **dict(e)})
+
+        step_reports.append(
+            {
+                "step": step_name,
+                "exit_code": s_code,
+                "status": status_from_exit_code(s_code),
+                "rows_written": s_written,
+                "rows_skipped_idempotent": s_skipped,
+                "elapsed_ms": s_ms,
+            }
+        )
+
+        # Fail-fast em qualquer erro severo (mantém execução em OK=0, INCOMPLETO=3, KILLSWITCH=6)
+        if s_code not in _NON_FATAL_STEP_CODES:
+            stopped_at = step_name
+            break
+
+    final_code = resolve_exit_code(collected_codes)
+    return {
+        "asof": asof_date,
+        "exit_code": final_code,
+        "preregistration_sha256": prereg_sha,
+        "rows_written": agg_written,
+        "rows_skipped_idempotent": agg_skipped,
+        "warnings": agg_warnings,
+        "errors": agg_errors,
+        "result": {
+            "pipeline_order": [s[0] for s in pipeline],
+            "steps_executed": len(step_reports),
+            "stopped_at_step": stopped_at,
+            "final_exit_code": final_code,
+            "steps": step_reports,
+        },
+    }
+
+
 def register_quant_subparsers(parent_subparsers: Any) -> None:
-    """Registra o comando ``quant`` e os subcomandos dos Blocos 4A e 4B no parser principal."""
+    """Registra o comando ``quant`` e todos os subcomandos (Blocos 4A, 4B e 4C) no parser principal."""
     p_quant = parent_subparsers.add_parser(
         "quant",
-        help="Camada Quantitativa (Blocos 4A/4B: collect, coverage, factors, metrics, preregister, regime, killswitch, ceiling, verify, status).",
+        help=(
+            "Camada Quantitativa (Blocos 4A/4B/4C: collect, coverage, factors, metrics, preregister, "
+            "regime, killswitch, ceiling, events, validate, snapshot, deploy, run-daily, verify, status)."
+        ),
     )
     q_sub = p_quant.add_subparsers(dest="quant_command", required=True)
 
@@ -1342,6 +1893,59 @@ def register_quant_subparsers(parent_subparsers: Any) -> None:
     )
     _add_common(p_ceil)
 
+    p_ev = q_sub.add_parser(
+        "events",
+        help="Abre/fecha eventos E1–E5 em trocas confirmadas de regime (com seleção greedy e SUPERSEDE).",
+    )
+    _add_common(p_ev)
+    p_ev.add_argument("--open", action="store_true", help="Abre novos eventos nas trocas confirmadas de regime.")
+    p_ev.add_argument("--close", action="store_true", help="Fecha eventos vencidos no h-ésimo pregão real do SPX.")
+    p_ev.add_argument(
+        "--backfill-from",
+        dest="backfill_from",
+        type=str,
+        default=None,
+        help="Data inicial (YYYY-MM-DD) para abrir histórico de eventos in_sample=1 até --asof.",
+    )
+
+    p_val = q_sub.add_parser(
+        "validate",
+        help="Calcula n_eff (Bartlett), IC Wilson 95% (OOS) e critérios de confiabilidade em quant_validation_summary.",
+    )
+    _add_common(p_val)
+
+    p_snap = q_sub.add_parser(
+        "snapshot",
+        help="Pré-computa os 4 payloads JSON (V1–V4, <=256 KB cada) via UPSERT em quant_viz_payload.",
+    )
+    _add_common(p_snap)
+
+    p_dep = q_sub.add_parser(
+        "deploy",
+        help="Registra marco DEPLOY em preregistration_log (início da janela prospectiva in_sample=0).",
+    )
+    _add_common(p_dep)
+    p_dep.add_argument("--tag", type=str, required=True, help="Tag imutável do deploy (ex.: quant-v1).")
+    p_dep.add_argument("--date", type=str, required=True, help="Data do deploy (YYYY-MM-DD).")
+    p_dep.add_argument("--git-commit", dest="git_commit", type=str, default=None, help="SHA de commit Git opcional.")
+    p_dep.add_argument("--notes", type=str, default=None, help="Observações do registro de deploy.")
+
+    p_daily = q_sub.add_parser(
+        "run-daily",
+        help="Orquestra verify -> factors -> metrics -> regime -> killswitch -> ceiling -> events -> validate -> snapshot.",
+    )
+    _add_common(p_daily)
+    p_daily.add_argument("--scope", type=str, default="validated", help="Escopo diário (padrão: validated).")
+    p_daily.add_argument("--anchor", type=str, default="2026-12-19", help="Data âncora para verify (YYYY-MM-DD).")
+    p_daily.add_argument("--golden-dir", type=Path, default=None, help="Diretório dos golden files.")
+    p_daily.add_argument("--migrations-dir", type=Path, default=None, help="Diretório das migrações SQL.")
+    p_daily.add_argument(
+        "--skip-verify",
+        dest="skip_verify",
+        action="store_true",
+        help="Pula etapa verify (uso restrito a fixtures sintéticas sem golden files).",
+    )
+
     p_ver = q_sub.add_parser("verify", help="Valida guardas de regressão (a),(b),(c),(e),(f) contra golden files.")
     _add_common(p_ver)
     p_ver.add_argument("--anchor", type=str, default="2026-12-19", help="Data âncora da Camada B (YYYY-MM-DD).")
@@ -1373,6 +1977,11 @@ def run_quant_command(
         "regime",
         "killswitch",
         "ceiling",
+        "events",
+        "validate",
+        "snapshot",
+        "deploy",
+        "run-daily",
     )
     dry_run = bool(getattr(args, "dry_run", False))
 
@@ -1402,12 +2011,22 @@ def run_quant_command(
             out = _cmd_killswitch(args, config_path=config_path)
         elif cmd == "ceiling":
             out = _cmd_ceiling(args)
+        elif cmd == "events":
+            out = _cmd_events(args, config_path=config_path)
+        elif cmd == "validate":
+            out = _cmd_validate(args, config_path=config_path)
+        elif cmd == "snapshot":
+            out = _cmd_snapshot(args, config_path=config_path)
+        elif cmd == "deploy":
+            out = _cmd_deploy(args)
+        elif cmd == "run-daily":
+            out = _cmd_run_daily(args, config_path=config_path)
         elif cmd == "verify":
             out = _cmd_verify(args)
         elif cmd == "status":
             out = _cmd_status(args)
         else:
-            raise QuantArgsError(f"Subcomando quant desconhecido nos Blocos 4A/4B: {cmd!r}")
+            raise QuantArgsError(f"Subcomando quant desconhecido: {cmd!r}")
 
         resolved_asof = out.get("asof", resolved_asof)
         exit_code = int(out["exit_code"])

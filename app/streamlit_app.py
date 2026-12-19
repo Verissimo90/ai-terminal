@@ -1,11 +1,11 @@
-"""AI Terminal — Interface somente leitura (MVP 1 + Motor Determinístico MVP 2).
+"""AI Terminal — Interface somente leitura (MVP 1 + Motor Determinístico MVP 2 + Camada Quant).
 
 Regra rígida:
 - Lê exclusivamente ``data/ai_terminal.db`` (modo read-only, ``PRAGMA query_only = ON``),
   nunca chama APIs externas nem LLM.
 - ``FCF_MARGIN`` permanece isolado na aba de Hyperscalers (somente exibição).
-- Organizado em 5 abas com guarda ``.open``: Scorecard & Tese, Cestas (Base 100),
-  Força Relativa, Hyperscalers (CAPEX & Caixa) e Leitura & Glossário.
+- Organizado em 6 abas com guarda ``.open``: Scorecard & Tese, Cestas (Base 100),
+  Força Relativa, Hyperscalers (CAPEX & Caixa), Leitura & Glossário e Quant & Regimes.
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ from terminal.read_model import (  # noqa: E402
     DEFAULT_DB_PATH,
     compute_basket_spread_series,
     compute_window_spread,
+    get_quant_payloads,
     load_audit_diagnostics,
     load_baskets_daily,
     load_baskets_summary_and_rs,
@@ -97,6 +98,11 @@ def cached_mvp2_series(db_str: str) -> dict[str, pd.DataFrame]:
     return load_mvp2_series(db_str)
 
 
+@st.cache_data(ttl=60, show_spinner=False)
+def cached_quant_payloads(db_str: str) -> dict[str, Any]:
+    return get_quant_payloads(db_str)
+
+
 def _badge_veredito(estado: str) -> str:
     est = str(estado or "INCOMPLETO").upper()
     if est in ("DE_PE", "SUSTENTADA"):
@@ -136,6 +142,60 @@ def _badge_in_sample(in_sample: int | None) -> str:
     if in_sample == 0:
         return ":blue-badge[:material/radar: PROSPECTIVO (fora da amostra)]"
     return ":orange-badge[:material/history: IN-SAMPLE (pré-corte thesis-v1)]"
+
+
+def _badge_quant_regime(regime: str | None) -> str:
+    reg = str(regime or "SEM_DADOS").upper()
+    if reg == "ESTRESSE":
+        return ":red-badge[:material/crisis_alert: ESTRESSE]"
+    if reg == "DETERIORACAO":
+        return ":red-badge[:material/trending_down: DETERIORACAO]"
+    if reg == "ROTACAO_DISPERSAO":
+        return ":orange-badge[:material/swap_horiz: ROTACAO_DISPERSAO]"
+    if reg == "CONCENTRACAO":
+        return ":orange-badge[:material/filter_center_focus: CONCENTRACAO]"
+    if reg == "EXPANSAO":
+        return ":green-badge[:material/trending_up: EXPANSAO]"
+    return f":gray-badge[:material/help_outline: {reg}]"
+
+
+def _badge_quant_ceiling(ceiling: str | None) -> str:
+    c = str(ceiling or "N/A").upper()
+    if c == "PLENA":
+        return ":green-badge[:material/check_circle: PLENA]"
+    if c == "REDUZIDA":
+        return ":orange-badge[:material/remove_circle_outline: REDUZIDA]"
+    if c == "DEFENSIVA":
+        return ":orange-badge[:material/shield: DEFENSIVA]"
+    if c == "SUSPENSA":
+        return ":red-badge[:material/block: SUSPENSA]"
+    return f":gray-badge[{c}]"
+
+
+def _badge_quant_reliability(status_rel: str | None) -> str:
+    st_r = str(status_rel or "PRE_VALIDACAO").upper()
+    if st_r == "VALIDADO":
+        return ":green-badge[:material/verified: VALIDADO]"
+    if st_r == "VALIDACAO_PRELIMINAR":
+        return ":blue-badge[:material/pending_actions: VALIDACAO_PRELIMINAR]"
+    return ":orange-badge[:material/science: PRE_VALIDACAO]"
+
+
+def _badge_quant_event_status(status_ev: str | None) -> str:
+    st_e = str(status_ev or "AMOSTRA_INSUFICIENTE").upper()
+    if st_e == "PASSOU":
+        return ":green-badge[PASSOU]"
+    if st_e == "NAO_PASSOU":
+        return ":red-badge[NAO_PASSOU]"
+    if st_e == "EM_ACUMULO":
+        return ":blue-badge[EM_ACUMULO]"
+    return ":gray-badge[AMOSTRA_INSUFICIENTE]"
+
+
+def _fmt_num(val: float | None, decimals: int = 3) -> str:
+    if val is None or pd.isna(val):
+        return "N/A"
+    return f"{float(val):.{decimals}f}"
 
 
 def _fmt_pp(val: float | None) -> str:
@@ -253,13 +313,14 @@ st.caption(
     "FCF Margin permanece isolado como somente exibição."
 )
 
-tab_scorecard, tab_cestas, tab_rs, tab_hyper, tab_leitura = st.tabs(
+tab_scorecard, tab_cestas, tab_rs, tab_hyper, tab_leitura, tab_quant = st.tabs(
     [
         ":material/fact_check: Scorecard & Tese",
         ":material/show_chart: Cestas (Base 100)",
         ":material/compare_arrows: Força Relativa",
         ":material/account_balance: Hyperscalers (CAPEX & Caixa)",
         ":material/menu_book: Leitura & Glossário",
+        ":material/analytics: Quant & Regimes",
     ],
     on_change="rerun",
     key="mvp1_tabs",
@@ -1715,3 +1776,623 @@ with tab_leitura:
                     hide_index=True,
                     alt="Glossário interativo filtrado por categoria e busca cobrindo cestas, controles, métricas contábeis, falseabilidade F1 a F5 e sinais compostos S1 a S5",
                 )
+
+# =============================================================================
+# ABA 6: QUANT & REGIMES (100% READ-ONLY SOBRE PAYLOADS PRÉ-COMPUTADOS)
+# =============================================================================
+with tab_quant:
+    if tab_quant.open:
+        quant_bundle = cached_quant_payloads(db_key)
+        if not quant_bundle.get("has_data"):
+            st.warning(
+                "A camada quantitativa ainda não possui snapshots pré-computados em `quant_viz_payload`. "
+                "Execute `python -m terminal.cli quant snapshot --asof <YYYY-MM-DD> --db data/ai_terminal.db` "
+                "para gerar as 4 visualizações (V1–V4) em cache.",
+                title="Camada Quantitativa ainda não populada",
+            )
+        else:
+            payloads = quant_bundle.get("payloads") or {}
+            v1 = payloads.get("V1_REGIME_TETO") or {}
+            v2 = payloads.get("V2_MATRIZ_CESTAS") or {}
+            v3 = payloads.get("V3_ATRIBUICAO") or {}
+            v4 = payloads.get("V4_VALIDACAO") or {}
+            ks_active_runtime = bool(quant_bundle.get("ks_active", False))
+            ks_triggers_runtime = quant_bundle.get("ks_active_triggers") or []
+
+            # -----------------------------------------------------------------
+            # V1 — PAINEL DE REGIME, TETO OPERACIONAL E SÉRIE 252 PREGÕES
+            # -----------------------------------------------------------------
+            reg_card = v1.get("regime_card") or {}
+            ceil_card = v1.get("ceiling_card") or {}
+            thresholds = v1.get("thresholds") or {}
+            signals_mvp2 = v1.get("signals_mvp2") or {}
+
+            ks_badge = (
+                f":red-badge[:material/gpp_bad: KILL-SWITCH ATIVO ({', '.join(ks_triggers_runtime)})]"
+                if ks_active_runtime
+                else ":green-badge[:material/verified_user: KILL-SWITCH INATIVO]"
+            )
+            in_sample_q = int(reg_card.get("in_sample", 1))
+            in_sample_q_badge = (
+                ":blue-badge[:material/radar: PROSPECTIVO (in_sample = 0)]"
+                if in_sample_q == 0
+                else ":orange-badge[:material/history: IN-SAMPLE (in_sample = 1)]"
+            )
+
+            with st.container(border=True):
+                with st.container(horizontal=True, vertical_alignment="center"):
+                    st.subheader("V1 · Regime Atual & Teto Operacional", anchor=False)
+                    st.markdown(
+                        f"{_badge_quant_regime(reg_card.get('regime'))} "
+                        f"{_badge_quant_ceiling(ceil_card.get('ceiling_final'))} "
+                        f"{_badge_quant_reliability(reg_card.get('reliability_status'))} "
+                        f"{ks_badge} {in_sample_q_badge}"
+                    )
+
+                st.caption(
+                    f"Data de referência (`asof`): **{quant_bundle.get('asof_date') or 'N/A'}** · "
+                    f"Versão de regime: **`{quant_bundle.get('regime_version') or 'regime-v1'}`** · "
+                    f"Escopo: **{reg_card.get('history_scope') or 'VALIDATED'}** · "
+                    f"Confirmação positiva (`EXPANSAO`): **{'Sim' if int(reg_card.get('positive_confirmation') or 0) == 1 else 'Não'}**"
+                )
+
+                st.info(
+                    str(
+                        v1.get("costs_notice")
+                        or "Custos não modelados (costs_modeled = 0): camada qualitativa de teto operacional, sem sizing ou ordens."
+                    ),
+                    title="Aviso obrigatório — Custos não modelados",
+                )
+
+                pending_cand = reg_card.get("pending_candidate")
+                pending_cnt = int(reg_card.get("pending_count") or 0)
+                with st.container(horizontal=True):
+                    st.metric(
+                        label="Regime atual",
+                        value=str(reg_card.get("regime") or "SEM_DADOS"),
+                        delta=f"Desde {reg_card.get('regime_since') or 'N/A'} ({reg_card.get('regime_status') or 'N/A'})",
+                        delta_color="off",
+                        border=True,
+                    )
+                    st.metric(
+                        label="Candidato pendente",
+                        value=str(pending_cand or "Nenhum"),
+                        delta=f"{pending_cnt} pregão(ões) consecutivo(s)" if pending_cand else "Estável no regime atual",
+                        delta_color="off",
+                        border=True,
+                    )
+                    st.metric(
+                        label="Teto final",
+                        value=str(ceil_card.get("ceiling_final") or "N/A"),
+                        delta=str(ceil_card.get("mode") or "DIAGNOSTICO_COM_TETO"),
+                        delta_color="off",
+                        border=True,
+                    )
+                    st.metric(
+                        label="Camada B (TESE_GERAL)",
+                        value=str(ceil_card.get("tese_geral") or "Sem snapshot"),
+                        delta=(
+                            f"data_ref {ceil_card.get('b_data_ref')} ({'obsoleto' if ceil_card.get('b_stale') else 'em dia'})"
+                            if ceil_card.get("b_data_ref")
+                            else "Sem snapshot <= asof"
+                        ),
+                        delta_color="off",
+                        border=True,
+                    )
+
+                # Componentes do teto + justificativa + invalidação
+                comp_col, sig_col = st.columns([3, 2])
+                with comp_col:
+                    st.markdown("**Composição do Teto (`min(regime, Camada B, dados, kill-switch)`)**")
+                    comp_rows = [
+                        {
+                            "Componente": "`ceiling_regime` (Camada 2)",
+                            "Faixa": _badge_quant_ceiling(ceil_card.get("ceiling_regime")),
+                            "Detalhe": f"Regime {reg_card.get('regime') or 'N/A'}",
+                        },
+                        {
+                            "Componente": "`ceiling_b` (Camada B — regra soberana)",
+                            "Faixa": _badge_quant_ceiling(ceil_card.get("ceiling_b")),
+                            "Detalhe": (
+                                f"Regra {ceil_card.get('b_rule') or 'N/A'} · "
+                                f"P2–P4 sem cob.: {ceil_card.get('n_pilares_sem_cob', 'N/A')}/3 · "
+                                f"F1–F3 sem cob.: {ceil_card.get('n_regras_sem_cob', 'N/A')}/3"
+                            ),
+                        },
+                        {
+                            "Componente": "`ceiling_data` (cobertura S1–S7)",
+                            "Faixa": _badge_quant_ceiling(ceil_card.get("ceiling_data")),
+                            "Detalhe": f"regime_status = {reg_card.get('regime_status') or 'N/A'}",
+                        },
+                        {
+                            "Componente": "`ceiling_killswitch` (KS1–KS6)",
+                            "Faixa": _badge_quant_ceiling(ceil_card.get("ceiling_killswitch")),
+                            "Detalhe": (
+                                f"Ativos: {', '.join(ks_triggers_runtime)}"
+                                if ks_active_runtime
+                                else "Nenhum gatilho ativo"
+                            ),
+                        },
+                    ]
+                    st.table(
+                        pd.DataFrame(comp_rows),
+                        border="horizontal",
+                        hide_index=True,
+                        alt="Decomposição do teto operacional final nos quatro componentes regime, Camada B, dados e kill-switch",
+                    )
+
+                    restrictions = ceil_card.get("active_restrictions") or []
+                    binding = ceil_card.get("binding_components") or []
+                    st.markdown(
+                        f"**Restrições ativas:** {', '.join(f'`{r}`' for r in restrictions) if restrictions else 'Nenhuma'} "
+                        f"· **Limitante(s):** {', '.join(f'`{b}`' for b in binding) if binding else 'N/A'}"
+                    )
+                    st.markdown(
+                        f"**Condição de invalidação:** {ceil_card.get('invalidation_condition') or 'N/A'}"
+                    )
+
+                with sig_col:
+                    st.markdown("**Sinais Compostos `S1–S5` do MVP 2 (informativo)**")
+                    st.caption("Exibição informativa na `quant-v1`; não altera `ceiling_b`.")
+                    if signals_mvp2:
+                        sig_q_rows = [
+                            {
+                                "Sinal": f"**{k}**",
+                                "Estado": _badge_rule_state(info.get("estado")),
+                                "Cobertura": ":green-badge[OK]" if int(info.get("cobertura_ok", 0)) == 1 else ":orange-badge[Incompleto]",
+                                "Período": str(info.get("periodo_referencia") or "N/A"),
+                            }
+                            for k, info in signals_mvp2.items()
+                        ]
+                        st.table(
+                            pd.DataFrame(sig_q_rows),
+                            border="horizontal",
+                            hide_index=True,
+                            alt="Snapshot informativo dos sinais compostos S1 a S5 do motor MVP 2 exibidos junto ao painel de teto",
+                        )
+                    else:
+                        st.info(
+                            "Nenhum snapshot de sinais compostos S1–S5 disponível até `asof`.",
+                            title="Sinais S1–S5 indisponíveis",
+                        )
+
+                # Gráfico dos últimos 252 pregões: VOL_C, CORR_C e faixas de regime vs limiares congelados
+                series_252 = v1.get("series_252") or []
+                if series_252:
+                    st.markdown("**Histórico dos últimos 252 pregões — `VOL_C`, `CORR_C` e faixas de regime vs. limiares congelados**")
+                    s252_df = pd.DataFrame(series_252)
+                    # Constrói intervalos contíguos de regime para sombreamento (markArea) sem cálculo estatístico
+                    regime_colors = {
+                        "ESTRESSE": "rgba(220, 38, 38, 0.14)",
+                        "DETERIORACAO": "rgba(234, 88, 12, 0.13)",
+                        "ROTACAO_DISPERSAO": "rgba(217, 119, 6, 0.09)",
+                        "CONCENTRACAO": "rgba(124, 58, 237, 0.09)",
+                        "EXPANSAO": "rgba(22, 163, 74, 0.08)",
+                    }
+                    mark_areas: list[list[dict[str, Any]]] = []
+                    cur_reg: str | None = None
+                    span_start: str | None = None
+                    last_d: str | None = None
+                    for item in series_252:
+                        dt_i = str(item["d"])
+                        rg_i = item.get("regime")
+                        if rg_i != cur_reg:
+                            if cur_reg is not None and span_start is not None and last_d is not None:
+                                mark_areas.append(
+                                    [
+                                        {
+                                            "name": cur_reg,
+                                            "xAxis": span_start,
+                                            "itemStyle": {"color": regime_colors.get(cur_reg, "rgba(148,163,184,0.08)")},
+                                        },
+                                        {"xAxis": last_d},
+                                    ]
+                                )
+                            cur_reg = rg_i
+                            span_start = dt_i
+                        last_d = dt_i
+                    if cur_reg is not None and span_start is not None and last_d is not None:
+                        mark_areas.append(
+                            [
+                                {
+                                    "name": cur_reg,
+                                    "xAxis": span_start,
+                                    "itemStyle": {"color": regime_colors.get(cur_reg, "rgba(148,163,184,0.08)")},
+                                },
+                                {"xAxis": last_d},
+                            ]
+                        )
+
+                    vol_mark_lines: list[dict[str, Any]] = []
+                    if thresholds.get("VOL_C.q90") is not None:
+                        vol_mark_lines.append({"yAxis": thresholds["VOL_C.q90"], "name": "VOL q90", "label": {"formatter": "VOL q90"}})
+                    if thresholds.get("VOL_C.q70") is not None:
+                        vol_mark_lines.append({"yAxis": thresholds["VOL_C.q70"], "name": "VOL q70", "label": {"formatter": "VOL q70"}})
+
+                    corr_mark_lines: list[dict[str, Any]] = []
+                    if thresholds.get("CORR_C.q80") is not None:
+                        corr_mark_lines.append({"yAxis": thresholds["CORR_C.q80"], "name": "CORR q80", "label": {"formatter": "CORR q80"}})
+                    if thresholds.get("CORR_C.q50") is not None:
+                        corr_mark_lines.append({"yAxis": thresholds["CORR_C.q50"], "name": "CORR q50", "label": {"formatter": "CORR q50"}})
+
+                    st.echarts_chart(
+                        {
+                            "legend": {"top": 0},
+                            "tooltip": {"trigger": "axis"},
+                            "grid": {"left": 56, "right": 56, "top": 42, "bottom": 54},
+                            "dataset": {"source": s252_df[["d", "vol_c", "corr_c", "regime"]]},
+                            "xAxis": {"type": "category"},
+                            "yAxis": [
+                                {"type": "value", "name": "VOL_C", "axisLabel": {"formatter": "percent"}},
+                                {"type": "value", "name": "CORR_C", "min": -0.2, "max": 1.0, "splitLine": {"show": False}},
+                            ],
+                            "dataZoom": [
+                                {"type": "inside"},
+                                {"type": "slider", "height": 18, "bottom": 8},
+                            ],
+                            "series": [
+                                {
+                                    "type": "line",
+                                    "name": "VOL_C (21d an.)",
+                                    "yAxisIndex": 0,
+                                    "showSymbol": False,
+                                    "encode": {"x": "d", "y": "vol_c", "tooltip": ["vol_c", "regime"]},
+                                    "tooltip": {"valueFormatter": "percent"},
+                                    "markLine": {"silent": True, "symbol": "none", "data": vol_mark_lines},
+                                    "markArea": {"silent": True, "label": {"show": False}, "data": mark_areas},
+                                },
+                                {
+                                    "type": "line",
+                                    "name": "CORR_C (63d Pearson)",
+                                    "yAxisIndex": 1,
+                                    "showSymbol": False,
+                                    "lineStyle": {"type": "dashed", "width": 2},
+                                    "encode": {"x": "d", "y": "corr_c"},
+                                    "tooltip": {"valueFormatter": "%.3f"},
+                                    "markLine": {"silent": True, "symbol": "none", "data": corr_mark_lines},
+                                },
+                            ],
+                        },
+                        height=360,
+                        key="quant_v1_regime_series_chart",
+                        alt="Evolução dos últimos 252 pregões de VOL_C e CORR_C com faixas de regime e linhas de limiares congelados",
+                    )
+
+            # -----------------------------------------------------------------
+            # V2 — MATRIZ DAS 12 CESTAS (M1–M5)
+            # -----------------------------------------------------------------
+            with st.container(border=True):
+                st.subheader("V2 · Matriz das 12 Cestas (Diagnóstico Camada 1)", anchor=False)
+                st.caption(
+                    f"Escopo: **{v2.get('history_scope') or 'VALIDATED'}** · `asof`: **{v2.get('asof_date') or 'N/A'}** · "
+                    "Métricas pré-computadas sob universo constante `t ∩ (t-1)`, sem interpolação."
+                )
+
+                cross = v2.get("cross_cards") or {}
+                with st.container(horizontal=True):
+                    d21_s = (cross.get("DISP_STD_21") or {}).get("value")
+                    d21_i = (cross.get("DISP_IQR_21") or {}).get("value")
+                    d63_s = (cross.get("DISP_STD_63") or {}).get("value")
+                    d63_i = (cross.get("DISP_IQR_63") or {}).get("value")
+                    cp63 = (cross.get("CORR_PEARSON_63") or {}).get("value")
+                    cs63 = (cross.get("CORR_SPEARMAN_63") or {}).get("value")
+                    st.metric(
+                        label="Dispersão 21d (Std)",
+                        value=_fmt_pct(d21_s, signed=False),
+                        delta=f"IQR: {_fmt_pct(d21_i, signed=False)}",
+                        delta_color="off",
+                        border=True,
+                    )
+                    st.metric(
+                        label="Dispersão 63d (Std)",
+                        value=_fmt_pct(d63_s, signed=False),
+                        delta=f"IQR: {_fmt_pct(d63_i, signed=False)}",
+                        delta_color="off",
+                        border=True,
+                    )
+                    st.metric(
+                        label="Correlação Central 63d (Pearson)",
+                        value=_fmt_num(cp63, 3),
+                        delta=f"{(cross.get('CORR_PEARSON_63') or {}).get('n_baskets', 0)} cestas centrais",
+                        delta_color="off",
+                        border=True,
+                    )
+                    st.metric(
+                        label="Correlação Central 63d (Spearman)",
+                        value=_fmt_num(cs63, 3),
+                        delta=f"{(cross.get('CORR_SPEARMAN_63') or {}).get('n_baskets', 0)} cestas centrais",
+                        delta_color="off",
+                        border=True,
+                    )
+
+                baskets_v2 = v2.get("baskets") or []
+                if baskets_v2:
+                    v2_rows = []
+                    for b in baskets_v2:
+                        m = b.get("metrics") or {}
+                        v2_rows.append(
+                            {
+                                "Cesta": b["basket_id"],
+                                "Nome": b["nome"],
+                                "Grupo": b["grupo"],
+                                "RET_21": (m.get("RET_21") or {}).get("value"),
+                                "RET_63": (m.get("RET_63") or {}).get("value"),
+                                "VOL_21": (m.get("VOL_21") or {}).get("value"),
+                                "VOL_63": (m.get("VOL_63") or {}).get("value"),
+                                "DD_CUR_126": (m.get("DD_CUR_126") or {}).get("value"),
+                                "BR_MA63": (m.get("BR_MA63") or {}).get("value"),
+                                "BR_MA200": (m.get("BR_MA200") or {}).get("value"),
+                                "IR_63_SPX": (m.get("IR_63_SPX") or {}).get("value"),
+                                "IR_63_RSP": (m.get("IR_63_RSP") or {}).get("value"),
+                            }
+                        )
+                    v2_df = pd.DataFrame(v2_rows)
+                    st.dataframe(
+                        v2_df,
+                        hide_index=True,
+                        column_config={
+                            "Cesta": st.column_config.TextColumn("Cesta", pinned=True),
+                            "RET_21": st.column_config.NumberColumn("RET 21d", format="percent"),
+                            "RET_63": st.column_config.NumberColumn("RET 63d", format="percent"),
+                            "VOL_21": st.column_config.NumberColumn("VOL 21d", format="percent"),
+                            "VOL_63": st.column_config.NumberColumn("VOL 63d", format="percent"),
+                            "DD_CUR_126": st.column_config.NumberColumn("DD 126d", format="percent"),
+                            "BR_MA63": st.column_config.NumberColumn("Breadth MM63", format="percent"),
+                            "BR_MA200": st.column_config.NumberColumn("Breadth MM200", format="percent"),
+                            "IR_63_SPX": st.column_config.NumberColumn("IR 63d vs SPX", format="%.2f"),
+                            "IR_63_RSP": st.column_config.NumberColumn("IR 63d vs RSP", format="%.2f"),
+                        },
+                        alt="Matriz diagnóstica das 12 cestas com retornos 21d e 63d, volatilidade, drawdown 126d, breadth MM63 e MM200 e Information Ratio contra SPX e RSP",
+                    )
+
+                    # Heatmap ECharts comparável das métricas percentuais em [-1, 1] (RET_21, RET_63, DD_CUR_126, BR_MA63, BR_MA200)
+                    hm_metrics = ["RET_21", "RET_63", "DD_CUR_126", "BR_MA63", "BR_MA200"]
+                    hm_records = []
+                    for b in baskets_v2:
+                        m = b.get("metrics") or {}
+                        for mc in hm_metrics:
+                            v_raw = (m.get(mc) or {}).get("value")
+                            hm_records.append(
+                                {
+                                    "metrica": mc,
+                                    "cesta": b["basket_id"],
+                                    "valor": round(float(v_raw), 4) if v_raw is not None else None,
+                                }
+                            )
+                    hm_df = pd.DataFrame(hm_records)
+                    st.echarts_chart(
+                        {
+                            "tooltip": {"position": "top", "valueFormatter": "percent"},
+                            "grid": {"left": 180, "right": 40, "top": 24, "bottom": 64},
+                            "dataset": {"source": hm_df},
+                            "xAxis": {"type": "category", "splitArea": {"show": True}},
+                            "yAxis": {"type": "category", "inverse": True, "splitArea": {"show": True}},
+                            "visualMap": {
+                                "min": -0.5,
+                                "max": 1.0,
+                                "calculable": False,
+                                "orient": "horizontal",
+                                "left": "center",
+                                "bottom": 6,
+                            },
+                            "series": [
+                                {
+                                    "type": "heatmap",
+                                    "name": "Métrica",
+                                    "encode": {"x": "metrica", "y": "cesta", "value": "valor"},
+                                    "label": {"show": True, "formatter": "percent"},
+                                }
+                            ],
+                        },
+                        height=420,
+                        key="quant_v2_heatmap_chart",
+                        alt="Mapa de calor das 12 cestas para retornos 21d e 63d, drawdown 126d e breadth acima das médias móveis de 63 e 200 pregões",
+                    )
+
+            # -----------------------------------------------------------------
+            # V3 — ATRIBUIÇÃO DE FATORES ORTOGONAIS (126d) + VIF
+            # -----------------------------------------------------------------
+            with st.container(border=True):
+                st.subheader(
+                    f"V3 · Atribuição de Fatores Ortogonais (Janela {v3.get('window_len') or 126}d)",
+                    anchor=False,
+                )
+                st.caption(
+                    f"Escopo: **{v3.get('history_scope') or 'VALIDATED'}** · Ordem fixa Gram-Schmidt: "
+                    "`F1` (SPX) → `F2` (NDX−SPX) → `F3` (RSP−SPX) → `F4` (Semis−NDX) + `RESID`. "
+                    + str(v3.get("t_hac_notice") or "")
+                )
+
+                baskets_v3 = v3.get("baskets") or []
+                if baskets_v3:
+                    v3_plot = pd.DataFrame(
+                        [
+                            {
+                                "cesta": b["basket_id"],
+                                "F1": b.get("r2_F1") or 0.0,
+                                "F2": b.get("r2_F2") or 0.0,
+                                "F3": b.get("r2_F3") or 0.0,
+                                "F4": b.get("r2_F4") or 0.0,
+                                "RESID": b.get("r2_RESID") or 0.0,
+                            }
+                            for b in baskets_v3
+                        ]
+                    )
+                    st.echarts_chart(
+                        {
+                            "legend": {"top": 0},
+                            "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}, "valueFormatter": "percent"},
+                            "grid": {"left": 180, "right": 24, "top": 36, "bottom": 28},
+                            "dataset": {"source": v3_plot},
+                            "xAxis": {"type": "value", "min": 0, "max": 1, "axisLabel": {"formatter": "percent"}},
+                            "yAxis": {"type": "category", "inverse": True},
+                            "series": [
+                                {"type": "bar", "stack": "r2", "name": "F1 (SPX)", "encode": {"x": "F1", "y": "cesta"}},
+                                {"type": "bar", "stack": "r2", "name": "F2 (NDX−SPX)", "encode": {"x": "F2", "y": "cesta"}},
+                                {"type": "bar", "stack": "r2", "name": "F3 (RSP−SPX)", "encode": {"x": "F3", "y": "cesta"}},
+                                {"type": "bar", "stack": "r2", "name": "F4 (Semis−NDX)", "encode": {"x": "F4", "y": "cesta"}},
+                                {"type": "bar", "stack": "r2", "name": "Resíduo idiossincrático", "encode": {"x": "RESID", "y": "cesta"}},
+                            ],
+                        },
+                        height=60 + 28 * len(v3_plot),
+                        key="quant_v3_r2_stacked_chart",
+                        alt="Decomposição empilhada de R² incremental dos fatores ortogonais F1 a F4 e resíduo para cada uma das 12 cestas",
+                    )
+
+                ortho_vif = v3.get("ortho_vif") or []
+                if ortho_vif:
+                    st.markdown("**Diagnóstico de Ortogonalidade (VIF Antes vs. Depois e Número de Condição `cond`)**")
+                    vif_rows = [
+                        {
+                            "Ordem": int(o["order_idx"]),
+                            "Fator": f"**{o['factor_code']}**",
+                            "Obs (`n`)": int(o["n_obs"]),
+                            "VIF Antes": _fmt_num(o.get("vif_before"), 4),
+                            "VIF Depois": _fmt_num(o.get("vif_after"), 6),
+                            "`cond` Antes": _fmt_num(o.get("cond_before"), 4),
+                            "`cond` Depois": _fmt_num(o.get("cond_after"), 4),
+                            "Máx |offdiag|": f"{float(o.get('max_abs_offdiag_after') or 0.0):.2e}",
+                        }
+                        for o in ortho_vif
+                    ]
+                    st.table(
+                        pd.DataFrame(vif_rows),
+                        border="horizontal",
+                        hide_index=True,
+                        alt="Tabela de verificação de ortogonalização Gram-Schmidt com VIF antes e depois, número de condição e máxima correlação fora da diagonal",
+                    )
+
+            # -----------------------------------------------------------------
+            # V4 — VALIDAÇÃO PROSPECTIVA (in_sample = 0, IC WILSON 95%)
+            # -----------------------------------------------------------------
+            with st.container(border=True):
+                oos_cnt = v4.get("oos_counters") or {}
+                with st.container(horizontal=True, vertical_alignment="center"):
+                    st.subheader("V4 · Validação Prospectiva (`in_sample = 0`)", anchor=False)
+                    st.markdown(_badge_quant_reliability(v4.get("reliability_status")))
+
+                st.caption(
+                    f"Método de IC: **`{v4.get('ci_method') or 'WILSON_95'}`** · "
+                    "Apenas eventos pós-deploy (`in_sample = 0`) e não-sobrepostos entram nas estatísticas abaixo."
+                )
+
+                with st.container(horizontal=True):
+                    st.metric(
+                        label="Confiabilidade",
+                        value=str(v4.get("reliability_status") or "PRE_VALIDACAO"),
+                        delta="VALIDADO nunca é automático",
+                        delta_color="off",
+                        border=True,
+                    )
+                    st.metric(
+                        label="Pregões OOS (in_sample = 0)",
+                        value=str(int(oos_cnt.get("n_pregoes_oos") or 0)),
+                        delta="Meta preliminar: >= 252",
+                        delta_color="off",
+                        border=True,
+                    )
+                    st.metric(
+                        label="Trimestres completos OOS",
+                        value=str(int(oos_cnt.get("n_trimestres_oos") or 0)),
+                        delta="Meta preliminar: >= 4",
+                        delta_color="off",
+                        border=True,
+                    )
+                    st.metric(
+                        label="Marco DEPLOY",
+                        value=str(oos_cnt.get("deploy_date") or "Não implantado"),
+                        delta=str(oos_cnt.get("deploy_tag") or "Pré-deploy (in_sample = 1)"),
+                        delta_color="off",
+                        border=True,
+                    )
+
+                ev_table = v4.get("events_table") or []
+                if ev_table:
+                    st.markdown("**Eventos Prospectivos `E1–E5` (IC Wilson 95% sobre `n_nonoverlap`)**")
+                    ev_rows_ui = []
+                    for ev in ev_table:
+                        ci_lo = ev.get("ci_low")
+                        ci_hi = ev.get("ci_high")
+                        ci_txt = (
+                            f"[{float(ci_lo):.1%}, {float(ci_hi):.1%}]"
+                            if ci_lo is not None and ci_hi is not None
+                            else "— (`n_nonoverlap < 5`)"
+                        )
+                        ev_rows_ui.append(
+                            {
+                                "Evento": f"**{ev['event_type']}**",
+                                "Horizonte": f"{int(ev['horizon_h'])}d",
+                                "`n_total`": int(ev["n_total"]),
+                                "`n_closed`": int(ev["n_closed"]),
+                                "`n_nonoverlap`": int(ev["n_nonoverlap"]),
+                                "Hit-rate": _fmt_pct(ev.get("hit_rate"), signed=False),
+                                "IC Wilson 95%": ci_txt,
+                                "Base-rate": _fmt_pct(ev.get("base_rate"), signed=False),
+                                "Status": _badge_quant_event_status(ev.get("status")),
+                            }
+                        )
+                    st.table(
+                        pd.DataFrame(ev_rows_ui),
+                        border="horizontal",
+                        hide_index=True,
+                        alt="Tabela de validação prospectiva dos eventos E1 a E5 com contagens totais, fechadas, não-sobrepostas, hit-rate, intervalo de Wilson 95%, base-rate e status",
+                    )
+
+                chk_col, neff_col = st.columns([3, 2])
+                with chk_col:
+                    st.markdown("**Checklist de saída de `PRE_VALIDACAO` → `VALIDACAO_PRELIMINAR`**")
+                    chk_list = v4.get("criteria_checklist") or []
+                    if chk_list:
+                        chk_rows_ui = [
+                            {
+                                "Critério": f"**({c['id']})** {c['label']}",
+                                "Progresso": str(c["current"]),
+                                "Situação": (
+                                    ":green-badge[:material/check_circle: ATENDIDO]"
+                                    if c.get("passed")
+                                    else ":orange-badge[:material/hourglass_empty: PENDENTE]"
+                                ),
+                            }
+                            for c in chk_list
+                        ]
+                        st.table(
+                            pd.DataFrame(chk_rows_ui),
+                            border="horizontal",
+                            hide_index=True,
+                            alt="Checklist dos cinco critérios obrigatórios para promoção de PRE_VALIDACAO para VALIDACAO_PRELIMINAR",
+                        )
+                    vgate = v4.get("validado_gate") or {}
+                    st.caption(
+                        str(
+                            vgate.get("notice")
+                            or "VALIDADO nunca é automático; exige registro manual PROMOTE em preregistration_log."
+                        )
+                    )
+
+                with neff_col:
+                    st.markdown("**Tamanho Amostral Efetivo `n_eff` (Newey-West / Bartlett)**")
+                    neff_list = v4.get("neff_daily") or []
+                    if neff_list:
+                        neff_ui = [
+                            {
+                                "Série": f"`{item['series_code']}`",
+                                "`n`": int(item.get("n") or 0),
+                                "`K` lags": int(item.get("k_lags") or 0),
+                                "`n_eff`": _fmt_num(item.get("n_eff"), 2),
+                            }
+                            for item in neff_list
+                        ]
+                        st.table(
+                            pd.DataFrame(neff_ui),
+                            border="horizontal",
+                            hide_index=True,
+                            alt="Tamanho amostral efetivo n_eff calculado por Newey-West Bartlett para as séries diárias CENTRAL_EW_RET, VOL_C e CORR_C",
+                        )
+                    in_aud = v4.get("insample_audit") or {}
+                    if in_aud:
+                        st.caption(
+                            f"Auditoria `in_sample = 1` (fora da validação): "
+                            f"**{in_aud.get('n_events_recorded', 0)}** evento(s) registrado(s), "
+                            f"**{in_aud.get('n_events_closed', 0)}** encerrado(s). "
+                            f"{in_aud.get('notice') or ''}"
+                        )
