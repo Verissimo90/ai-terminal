@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from terminal.db import DEFAULT_MANUAL_INPUTS_PATH, init_db
+from terminal.engine import evaluate_mvp2_engine
 from terminal.ingest.edgar import (
     DEFAULT_EDGAR_CACHE_DIR,
     ingest_all_edgar_issuers,
@@ -184,10 +185,100 @@ def run_update_mvp2_data(
         conn.close()
 
 
+def run_evaluate_mvp2(
+    *,
+    db_path: Path | str = DEFAULT_LIVE_DB_PATH,
+    data_ref: str | None = None,
+    periodo_referencia: str | None = None,
+    sync_configs: bool = True,
+    tipo_execucao: str = "CLI",
+) -> dict[str, Any]:
+    """Executa apenas o Motor Determinístico do Bloco 3B sobre o SQLite local (100% offline)."""
+    conn = init_db(db_path=db_path, sync_configs=sync_configs)
+    try:
+        report = evaluate_mvp2_engine(
+            conn,
+            data_ref=data_ref,
+            periodo_referencia=periodo_referencia,
+            tipo_execucao=tipo_execucao,
+        )
+        return {"db_path": str(db_path), **report}
+    finally:
+        conn.close()
+
+
+def run_update_mvp2(
+    *,
+    db_path: Path | str = DEFAULT_LIVE_DB_PATH,
+    months: int = DEFAULT_HISTORY_MONTHS,
+    skip_prices: bool = False,
+    skip_stooq: bool = False,
+    stooq_sample: int = 8,
+    fred_start_date: str = DEFAULT_FRED_START_DATE,
+    fred_cache_dir: Path | str = DEFAULT_FRED_CACHE_DIR,
+    fred_api_key: str | None = None,
+    force_refresh_fred: bool = False,
+    skip_fred: bool = False,
+    edgar_cache_dir: Path | str = DEFAULT_EDGAR_CACHE_DIR,
+    force_refresh_edgar: bool = False,
+    skip_edgar: bool = False,
+    edgar_tickers: Sequence[str] | None = None,
+    user_agent: str | None = None,
+    manual_inputs_path: Path | str = DEFAULT_MANUAL_INPUTS_PATH,
+    skip_manual: bool = False,
+    data_ref: str | None = None,
+    periodo_referencia: str | None = None,
+    tipo_execucao: str = "CLI",
+) -> dict[str, Any]:
+    """Pipeline completo MVP 2: Camada A (preços/cestas) -> Bloco 3A (FRED/EDGAR/manuais) -> Bloco 3B (Motor)."""
+    mvp1_prices = (
+        run_update_mvp1(
+            db_path=db_path,
+            months=months,
+            skip_prices=False,
+            skip_stooq=skip_stooq,
+            stooq_sample=stooq_sample,
+            skip_edgar=True,
+            tipo_execucao=tipo_execucao,
+        )
+        if not skip_prices
+        else None
+    )
+    mvp2_data = run_update_mvp2_data(
+        db_path=db_path,
+        fred_start_date=fred_start_date,
+        fred_cache_dir=fred_cache_dir,
+        fred_api_key=fred_api_key,
+        force_refresh_fred=force_refresh_fred,
+        skip_fred=skip_fred,
+        edgar_cache_dir=edgar_cache_dir,
+        force_refresh_edgar=force_refresh_edgar,
+        skip_edgar=skip_edgar,
+        edgar_tickers=edgar_tickers,
+        user_agent=user_agent,
+        manual_inputs_path=manual_inputs_path,
+        skip_manual=skip_manual,
+        tipo_execucao=tipo_execucao,
+    )
+    evaluation = run_evaluate_mvp2(
+        db_path=db_path,
+        data_ref=data_ref,
+        periodo_referencia=periodo_referencia,
+        sync_configs=False,
+        tipo_execucao=tipo_execucao,
+    )
+    return {
+        "db_path": str(db_path),
+        "camada_a": mvp1_prices,
+        "bloco_3a_dados": mvp2_data,
+        "bloco_3b_motor": evaluation,
+    }
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m terminal.cli",
-        description="CLI de atualização e auditoria do AI Terminal (MVP 1 + MVP 2 Bloco 3A).",
+        description="CLI de atualização, avaliação e auditoria do AI Terminal (MVP 1 + MVP 2 Blocos 3A/3B).",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -240,6 +331,59 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_mvp2.add_argument("--skip-manual", action="store_true", help="Pula sincronização de manual_inputs.yaml.")
 
+    p_eval = subparsers.add_parser(
+        "evaluate-mvp2",
+        help="Bloco 3B: executa o motor determinístico (KPIs, F1-F5, S1-S5 e Semáforos P1-P6) 100% offline.",
+    )
+    p_eval.add_argument("--db", type=Path, default=DEFAULT_LIVE_DB_PATH, help="Caminho da base SQLite.")
+    p_eval.add_argument(
+        "--data-ref",
+        type=str,
+        default=None,
+        help="Data de corte Point-in-Time YYYY-MM-DD (padrão: hoje).",
+    )
+    p_eval.add_argument(
+        "--periodo",
+        type=str,
+        default=None,
+        help="Trimestre de referência explícito YYYYQn (padrão: último trimestre consolidado Big4).",
+    )
+    p_eval.add_argument(
+        "--no-sync-configs",
+        action="store_true",
+        help="Não re-sincroniza YAML de configuração antes de avaliar.",
+    )
+
+    p_full = subparsers.add_parser(
+        "update-mvp2",
+        help="Pipeline completo MVP 2: Camada A (preços/cestas) + Bloco 3A (FRED/EDGAR/manuais) + Bloco 3B (Motor).",
+    )
+    p_full.add_argument("--db", type=Path, default=DEFAULT_LIVE_DB_PATH, help="Caminho da base SQLite.")
+    p_full.add_argument("--months", type=int, default=DEFAULT_HISTORY_MONTHS, help="Meses de histórico de preços.")
+    p_full.add_argument("--skip-prices", action="store_true", help="Pula ingestão de preços e cálculo de cestas.")
+    p_full.add_argument("--skip-stooq", action="store_true", help="Pula validação cruzada Stooq.")
+    p_full.add_argument("--stooq-sample", type=int, default=8, help="Amostra de tickers na validação Stooq.")
+    p_full.add_argument(
+        "--fred-start-date",
+        type=str,
+        default=DEFAULT_FRED_START_DATE,
+        help="Data inicial das séries FRED (YYYY-MM-DD).",
+    )
+    p_full.add_argument("--skip-fred", action="store_true", help="Pula ingestão FRED.")
+    p_full.add_argument("--force-refresh-fred", action="store_true", help="Força download no FRED.")
+    p_full.add_argument("--skip-edgar", action="store_true", help="Pula ingestão SEC EDGAR da cadeia.")
+    p_full.add_argument("--force-refresh-edgar", action="store_true", help="Força download na SEC EDGAR.")
+    p_full.add_argument("--user-agent", type=str, default=None, help="Header User-Agent para SEC EDGAR.")
+    p_full.add_argument(
+        "--manual-inputs",
+        type=Path,
+        default=DEFAULT_MANUAL_INPUTS_PATH,
+        help="Caminho do arquivo manual_inputs.yaml.",
+    )
+    p_full.add_argument("--skip-manual", action="store_true", help="Pula sincronização de manual_inputs.yaml.")
+    p_full.add_argument("--data-ref", type=str, default=None, help="Data de corte Point-in-Time YYYY-MM-DD.")
+    p_full.add_argument("--periodo", type=str, default=None, help="Trimestre de referência YYYYQn.")
+
     return parser
 
 
@@ -259,6 +403,33 @@ def main(argv: Sequence[str] | None = None) -> None:
             user_agent=args.user_agent,
         )
         print(json.dumps(report, indent=2, ensure_ascii=False, default=str))
+    elif args.command == "evaluate-mvp2":
+        report = run_evaluate_mvp2(
+            db_path=args.db,
+            data_ref=args.data_ref,
+            periodo_referencia=args.periodo,
+            sync_configs=not args.no_sync_configs,
+        )
+        print(json.dumps(report, indent=2, ensure_ascii=False, default=str))
+    elif args.command == "update-mvp2":
+        report = run_update_mvp2(
+            db_path=args.db,
+            months=args.months,
+            skip_prices=args.skip_prices,
+            skip_stooq=args.skip_stooq,
+            stooq_sample=args.stooq_sample,
+            fred_start_date=args.fred_start_date,
+            force_refresh_fred=args.force_refresh_fred,
+            skip_fred=args.skip_fred,
+            force_refresh_edgar=args.force_refresh_edgar,
+            skip_edgar=args.skip_edgar,
+            user_agent=args.user_agent,
+            manual_inputs_path=args.manual_inputs,
+            skip_manual=args.skip_manual,
+            data_ref=args.data_ref,
+            periodo_referencia=args.periodo,
+        )
+        print(json.dumps(report, indent=2, ensure_ascii=False, default=str))
     elif args.command == "update-mvp2-data":
         report = run_update_mvp2_data(
             db_path=args.db,
@@ -270,6 +441,33 @@ def main(argv: Sequence[str] | None = None) -> None:
             user_agent=args.user_agent,
             manual_inputs_path=args.manual_inputs,
             skip_manual=args.skip_manual,
+        )
+        print(json.dumps(report, indent=2, ensure_ascii=False, default=str))
+    elif args.command == "evaluate-mvp2":
+        report = run_evaluate_mvp2(
+            db_path=args.db,
+            data_ref=args.data_ref,
+            periodo_referencia=args.periodo,
+            sync_configs=not args.no_sync_configs,
+        )
+        print(json.dumps(report, indent=2, ensure_ascii=False, default=str))
+    elif args.command == "update-mvp2":
+        report = run_update_mvp2(
+            db_path=args.db,
+            months=args.months,
+            skip_prices=args.skip_prices,
+            skip_stooq=args.skip_stooq,
+            stooq_sample=args.stooq_sample,
+            fred_start_date=args.fred_start_date,
+            force_refresh_fred=args.force_refresh_fred,
+            skip_fred=args.skip_fred,
+            force_refresh_edgar=args.force_refresh_edgar,
+            skip_edgar=args.skip_edgar,
+            user_agent=args.user_agent,
+            manual_inputs_path=args.manual_inputs,
+            skip_manual=args.skip_manual,
+            data_ref=args.data_ref,
+            periodo_referencia=args.periodo,
         )
         print(json.dumps(report, indent=2, ensure_ascii=False, default=str))
 
