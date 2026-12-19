@@ -1,0 +1,555 @@
+"""Testes 100% offline do Bloco 2A (Camada A — Preços, Validação Cruzada e Cestas)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from terminal.db import init_db, start_ingestion_run
+from terminal.ingest.prices import (
+    StooqFetchError,
+    StooqRateLimitError,
+    check_price_gaps,
+    cross_validate_stooq,
+    ingest_prices,
+    insert_daily_prices,
+)
+from terminal.normalize.baskets import (
+    CTRL_SEMIS_EX_CESTA,
+    CTRL_SP500_EW,
+    calculate_and_persist_baskets,
+    compute_ew_daily_index,
+    query_relative_strength,
+)
+
+
+def _make_ohlcv_df(
+    dates: list[str],
+    closes: list[float],
+    adj_closes: list[float] | None = None,
+    *,
+    multiindex_symbol: str | None = None,
+) -> pd.DataFrame:
+    adj = adj_closes if adj_closes is not None else closes
+    df = pd.DataFrame(
+        {
+            "Open": closes,
+            "High": [c * 1.01 for c in closes],
+            "Low": [c * 0.99 for c in closes],
+            "Close": closes,
+            "Adj Close": adj,
+            "Volume": [1_000_000.0] * len(dates),
+        },
+        index=pd.to_datetime(dates),
+    )
+    df.index.name = "Date"
+    if multiindex_symbol is not None:
+        df.columns = pd.MultiIndex.from_tuples([(col, multiindex_symbol) for col in df.columns], names=["Price", "Ticker"])
+    return df
+
+
+def test_close_bruto_fator_ajuste_separation_and_idempotency(tmp_path: Path) -> None:
+    conn = init_db(db_path=tmp_path / "prices_idemp.db")
+    try:
+        dates = ["2026-01-02", "2026-01-05", "2026-01-06"]
+        # Simula MultiIndex igual ao yfinance 1.x e dividendo/split (Adj Close != Close)
+        msft_df_v1 = _make_ohlcv_df(
+            dates,
+            closes=[400.0, 404.0, 204.0],  # ex.: split 2:1 no dia 3
+            adj_closes=[200.0, 202.0, 204.0],  # fator_ajuste = 0.5, 0.5, 1.0
+            multiindex_symbol="MSFT",
+        )
+
+        def fetcher_v1(symbol: str, start: str, end: str) -> pd.DataFrame:
+            assert symbol == "MSFT"
+            return msft_df_v1
+
+        rep1 = ingest_prices(
+            conn,
+            start_date="2026-01-01",
+            end_date="2026-01-10",
+            tickers=["MSFT"],
+            include_benchmarks=False,
+            run_stooq_validation=False,
+            yfinance_fetcher=fetcher_v1,
+        )
+        assert rep1["status"] == "SUCESSO"
+        assert rep1["registros_inseridos"] == 3
+        assert rep1["registros_ignorados"] == 0
+
+        # Segunda execução idêntica: 100% idempotente
+        rep2 = ingest_prices(
+            conn,
+            start_date="2026-01-01",
+            end_date="2026-01-10",
+            tickers=["MSFT"],
+            include_benchmarks=False,
+            run_stooq_validation=False,
+            yfinance_fetcher=fetcher_v1,
+        )
+        assert rep2["status"] == "SUCESSO"
+        assert rep2["registros_inseridos"] == 0
+        assert rep2["registros_ignorados"] == 3
+
+        # Valida separação close_bruto vs fator_ajuste e close_ajustado na view
+        rows = conn.execute(
+            """
+            SELECT data_pregao, close_bruto, fator_ajuste, close_ajustado
+            FROM vw_precos_diarios_atuais
+            WHERE ticker = 'MSFT'
+            ORDER BY data_pregao ASC
+            """
+        ).fetchall()
+        assert len(rows) == 3
+        assert rows[0]["close_bruto"] == pytest.approx(400.0)
+        assert rows[0]["fator_ajuste"] == pytest.approx(0.5)
+        assert rows[0]["close_ajustado"] == pytest.approx(200.0)
+        assert rows[2]["close_bruto"] == pytest.approx(204.0)
+        assert rows[2]["fator_ajuste"] == pytest.approx(1.0)
+        assert rows[2]["close_ajustado"] == pytest.approx(204.0)
+
+        # Verifica registro das duas execuções em ingestao_runs
+        runs = conn.execute("SELECT status, registros_inseridos, registros_ignorados FROM ingestao_runs ORDER BY run_id").fetchall()
+        assert len(runs) == 2
+        assert (runs[0]["status"], runs[0]["registros_inseridos"], runs[0]["registros_ignorados"]) == ("SUCESSO", 3, 0)
+        assert (runs[1]["status"], runs[1]["registros_inseridos"], runs[1]["registros_ignorados"]) == ("SUCESSO", 0, 3)
+    finally:
+        conn.close()
+
+
+def test_ew_diario_v1_math_and_ipo_entry_crwv(tmp_path: Path) -> None:
+    conn = init_db(db_path=tmp_path / "baskets_ipo.db")
+    try:
+        # 5 pregões: ORCL negocia em todos; CRWV faz IPO no 3º pregão (2026-01-06)
+        dates_all = ["2026-01-02", "2026-01-05", "2026-01-06", "2026-01-07", "2026-01-08"]
+        # ORCL retornos: d1=+10%, d2=+10%, d3=+10%, d4=-10%
+        orcl_closes = [100.0, 110.0, 121.0, 133.1, 119.79]
+        # CRWV IPO em d2 (2026-01-06): d2=50.0 (primeiro dado), d3=60.0 (+20%), d4=54.0 (-10%)
+        crwv_dates = ["2026-01-06", "2026-01-07", "2026-01-08"]
+        crwv_closes = [50.0, 60.0, 54.0]
+
+        def fetcher(symbol: str, start: str, end: str) -> pd.DataFrame:
+            if symbol == "ORCL":
+                return _make_ohlcv_df(dates_all, orcl_closes)
+            if symbol == "CRWV":
+                return _make_ohlcv_df(crwv_dates, crwv_closes)
+            if symbol == "RSP":
+                return _make_ohlcv_df(dates_all, [100.0, 101.0, 102.01, 103.0301, 104.060401])
+            raise ValueError(f"Símbolo não esperado: {symbol}")
+
+        rep = ingest_prices(
+            conn,
+            start_date="2026-01-01",
+            end_date="2026-01-10",
+            tickers=["ORCL", "CRWV", "RSP"],
+            include_benchmarks=False,
+            run_stooq_validation=False,
+            yfinance_fetcher=fetcher,
+        )
+        assert rep["status"] == "SUCESSO"
+        # CRWV pré-IPO NÃO pode gerar violação de gap
+        assert rep["gaps"]["total_violacoes"] == 0
+
+        res = calculate_and_persist_baskets(conn)
+        assert res["registros_persistidos"] > 0
+
+        rows = conn.execute(
+            """
+            SELECT data_pregao, retorno_diario, indice_base100, n_ativos_validos, n_ativos_esperados, cobertura_ok
+            FROM cestas_indice_diario
+            WHERE cesta_codigo = 'ESTENDIDA_CREDITO' AND metodo = 'EW_DIARIO_V1'
+            ORDER BY data_pregao ASC
+            """
+        ).fetchall()
+        assert len(rows) == 5
+
+        # Dia 0: base 100, apenas ORCL com dado
+        assert rows[0]["data_pregao"] == "2026-01-02"
+        assert rows[0]["retorno_diario"] is None
+        assert rows[0]["indice_base100"] == pytest.approx(100.0)
+        assert rows[0]["n_ativos_validos"] == 1
+        assert rows[0]["n_ativos_esperados"] == 2
+        assert rows[0]["cobertura_ok"] == 0
+
+        # Dia 1: retorno = +10% (ORCL apenas) -> 110.0
+        assert rows[1]["retorno_diario"] == pytest.approx(0.10)
+        assert rows[1]["indice_base100"] == pytest.approx(110.0)
+        assert rows[1]["n_ativos_validos"] == 1
+        assert rows[1]["cobertura_ok"] == 0
+
+        # Dia 2 (IPO da CRWV): CRWV não dilui com 0%; retorno = +10% (ORCL) -> 121.0
+        assert rows[2]["data_pregao"] == "2026-01-06"
+        assert rows[2]["retorno_diario"] == pytest.approx(0.10)
+        assert rows[2]["indice_base100"] == pytest.approx(121.0)
+        assert rows[2]["n_ativos_validos"] == 1
+        assert rows[2]["cobertura_ok"] == 0
+
+        # Dia 3: primeiro retorno da CRWV (+20%) + ORCL (+10%) -> média = +15% -> 121 * 1.15 = 139.15
+        assert rows[3]["data_pregao"] == "2026-01-07"
+        assert rows[3]["retorno_diario"] == pytest.approx(0.15)
+        assert rows[3]["indice_base100"] == pytest.approx(139.15)
+        assert rows[3]["n_ativos_validos"] == 2
+        assert rows[3]["cobertura_ok"] == 1
+
+        # Dia 4: ORCL (-10%) + CRWV (-10%) -> média = -10% -> 139.15 * 0.90 = 125.235
+        assert rows[4]["data_pregao"] == "2026-01-08"
+        assert rows[4]["retorno_diario"] == pytest.approx(-0.10)
+        assert rows[4]["indice_base100"] == pytest.approx(125.235)
+        assert rows[4]["n_ativos_validos"] == 2
+        assert rows[4]["cobertura_ok"] == 1
+
+        # Reexecutar cálculo de cestas é idempotente
+        res_again = calculate_and_persist_baskets(conn)
+        assert res_again["registros_persistidos"] == res["registros_persistidos"]
+    finally:
+        conn.close()
+
+
+def test_gap_rules_1_business_day_vs_3_business_days_otc(tmp_path: Path) -> None:
+    conn = init_db(db_path=tmp_path / "gaps.db")
+    try:
+        run_id = start_ingestion_run(conn, fonte="TESTE_GAPS", tipo_execucao="TESTE")
+        # 10 dias úteis consecutivos (Seg 2026-01-05 a Sex 2026-01-16)
+        cal = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2026-01-05", periods=10)]
+
+        # MSFT (gap_max = 1): falta apenas 1 dia útil (cal[2]) -> OK
+        msft_dates = [d for i, d in enumerate(cal) if i != 2]
+        # NVDA (gap_max = 1): faltam 2 dias úteis consecutivos (cal[2], cal[3]) -> VIOLAÇÃO
+        nvda_dates = [d for i, d in enumerate(cal) if i not in (2, 3)]
+        # ABB (OTC ROBOTICA, gap_max = 3): faltam 3 dias úteis consecutivos (cal[2..4]) -> OK
+        abb_dates = [d for i, d in enumerate(cal) if i not in (2, 3, 4)]
+        # FANUY (OTC ROBOTICA, gap_max = 3): faltam 4 dias úteis consecutivos (cal[2..5]) -> VIOLAÇÃO
+        fanuy_dates = [d for i, d in enumerate(cal) if i not in (2, 3, 4, 5)]
+
+        for ticker, dlist in (
+            ("MSFT", msft_dates),
+            ("NVDA", nvda_dates),
+            ("ABB", abb_dates),
+            ("FANUY", fanuy_dates),
+        ):
+            norm_df = pd.DataFrame(
+                {
+                    "data_pregao": dlist,
+                    "open_bruto": [100.0] * len(dlist),
+                    "high_bruto": [101.0] * len(dlist),
+                    "low_bruto": [99.0] * len(dlist),
+                    "close_bruto": [100.0] * len(dlist),
+                    "fator_ajuste": [1.0] * len(dlist),
+                    "volume": [1000.0] * len(dlist),
+                }
+            )
+            insert_daily_prices(conn, ticker=ticker, norm_df=norm_df, run_id=run_id)
+
+        report = check_price_gaps(
+            conn,
+            run_id=run_id,
+            reference_dates=cal,
+            tickers=["MSFT", "NVDA", "ABB", "FANUY"],
+        )
+
+        assert report["por_ticker"]["MSFT"]["max_gap_observado"] == 1
+        assert report["por_ticker"]["MSFT"]["violacoes"] == []
+
+        assert report["por_ticker"]["NVDA"]["max_gap_observado"] == 2
+        assert len(report["por_ticker"]["NVDA"]["violacoes"]) == 1
+
+        assert report["por_ticker"]["ABB"]["max_gap_observado"] == 3
+        assert report["por_ticker"]["ABB"]["violacoes"] == []
+
+        assert report["por_ticker"]["FANUY"]["max_gap_observado"] == 4
+        assert len(report["por_ticker"]["FANUY"]["violacoes"]) == 1
+
+        assert report["total_violacoes"] == 2
+
+        log_rows = conn.execute(
+            """
+            SELECT chave_entidade, severidade, regra, detalhes
+            FROM qualidade_dados_log
+            WHERE regra = 'GAP_MAX_DIAS_UTEIS'
+            ORDER BY chave_entidade ASC
+            """
+        ).fetchall()
+        assert {r["chave_entidade"] for r in log_rows} == {"FANUY", "NVDA"}
+        assert all(r["severidade"] == "ALERTA" for r in log_rows)
+    finally:
+        conn.close()
+
+
+def test_abb_symbol_validation_fallback_from_delisted_nyse_to_abbny(tmp_path: Path) -> None:
+    conn = init_db(db_path=tmp_path / "abb_fallback.db")
+    try:
+        # Força cenário onde cfg_ativos ainda aponta para 'ABB' (delistada na NYSE em 2023)
+        conn.execute(
+            """
+            UPDATE cfg_ativos
+            SET ticker_fonte_preco = 'ABB',
+                flags_json = '{"ticker_fonte_preco_alternativos": ["ABBNY", "ABBN.SW"]}'
+            WHERE ticker = 'ABB'
+            """
+        )
+        conn.commit()
+
+        recent_dates = ["2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17"]
+
+        def fetcher(symbol: str, start: str, end: str) -> pd.DataFrame:
+            if symbol == "ABB":
+                # Simula histórico antigo de ação delistada em 2023
+                return _make_ohlcv_df(["2023-05-19", "2023-05-22"], [36.0, 36.2])
+            if symbol == "ABBNY":
+                return _make_ohlcv_df(recent_dates, [58.0, 58.5, 59.0, 59.2])
+            return pd.DataFrame()
+
+        rep = ingest_prices(
+            conn,
+            start_date="2025-08-01",
+            end_date="2026-12-18",
+            tickers=["ABB"],
+            include_benchmarks=False,
+            run_stooq_validation=False,
+            yfinance_fetcher=fetcher,
+        )
+
+        assert rep["status"] == "SUCESSO"
+        assert rep["ativos_ok"] == 1
+        assert rep["validacoes_simbolo"]["ABB"]["simbolo_validado"] == "ABBNY"
+        assert rep["validacoes_simbolo"]["ABB"]["fallback_ativado"] is True
+
+        # Preços gravados sob ticker canônico 'ABB' e cfg_ativos atualizado para 'ABBNY'
+        n_rows = conn.execute("SELECT COUNT(*) FROM precos_diarios WHERE ticker = 'ABB'").fetchone()[0]
+        assert n_rows == 4
+        updated_sym = conn.execute("SELECT ticker_fonte_preco FROM cfg_ativos WHERE ticker = 'ABB'").fetchone()[0]
+        assert updated_sym == "ABBNY"
+
+        # Log de qualidade registrado
+        q_row = conn.execute(
+            """
+            SELECT severidade, regra, detalhes
+            FROM qualidade_dados_log
+            WHERE chave_entidade = 'ABB' AND regra = 'VALIDACAO_SIMBOLO_PRECO'
+            ORDER BY id DESC LIMIT 1
+            """
+        ).fetchone()
+        assert q_row is not None
+        assert q_row["severidade"] == "ALERTA"
+        detalhes = json.loads(q_row["detalhes"])
+        assert detalhes["simbolo_validado"] == "ABBNY"
+        assert detalhes["fallback_ativado"] is True
+    finally:
+        conn.close()
+
+
+def test_stooq_cross_validation_records_results_and_tolerates_rate_limit(tmp_path: Path) -> None:
+    conn = init_db(db_path=tmp_path / "stooq.db")
+    try:
+        dates = ["2026-12-11", "2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17"]
+
+        def yf_fetcher(symbol: str, start: str, end: str) -> pd.DataFrame:
+            return _make_ohlcv_df(dates, [100.0, 101.0, 102.0, 103.0, 104.0])
+
+        def stooq_ok_fetcher(stooq_sym: str, start: str, end: str, timeout: float) -> pd.DataFrame:
+            # Pequeno desvio de 0.1% no último dia
+            return pd.DataFrame(
+                {
+                    "Date": dates,
+                    "Open": [100.0, 101.0, 102.0, 103.0, 104.0],
+                    "High": [100.5, 101.5, 102.5, 103.5, 104.5],
+                    "Low": [99.5, 100.5, 101.5, 102.5, 103.5],
+                    "Close": [100.0, 101.0, 102.0, 103.0, 104.104],
+                    "Volume": [1000] * 5,
+                }
+            )
+
+        rep = ingest_prices(
+            conn,
+            start_date="2026-12-01",
+            end_date="2026-12-18",
+            tickers=["MSFT"],
+            include_benchmarks=False,
+            run_stooq_validation=True,
+            stooq_tickers=["MSFT"],
+            yfinance_fetcher=yf_fetcher,
+            stooq_fetcher=stooq_ok_fetcher,
+        )
+        assert rep["status"] == "SUCESSO"
+        assert rep["stooq"]["pares_gravados"] == 5
+        assert rep["stooq"]["pendente_calibracao"] == 5
+
+        val_rows = conn.execute(
+            "SELECT data_pregao, desvio_pct, status FROM precos_validacao_cruzada WHERE ticker = 'MSFT' ORDER BY data_pregao"
+        ).fetchall()
+        assert len(val_rows) == 5
+        assert all(r["status"] == "PENDENTE_CALIBRACAO" for r in val_rows)
+        assert val_rows[-1]["desvio_pct"] == pytest.approx(abs(104.0 - 104.104) / 104.104 * 100.0, rel=1e-4)
+
+        # Agora simula rate limit e timeout no Stooq: não pode derrubar a ingestão principal
+        def stooq_rate_limit(stooq_sym: str, start: str, end: str, timeout: float) -> pd.DataFrame:
+            raise StooqRateLimitError("Exceeded the daily hits limit")
+
+        rep_rl = ingest_prices(
+            conn,
+            start_date="2026-12-01",
+            end_date="2026-12-18",
+            tickers=["MSFT"],
+            include_benchmarks=False,
+            run_stooq_validation=True,
+            stooq_tickers=["MSFT"],
+            yfinance_fetcher=yf_fetcher,
+            stooq_fetcher=stooq_rate_limit,
+        )
+        assert rep_rl["status"] == "SUCESSO"
+        assert rep_rl["stooq"]["rate_limited"] is True
+        assert rep_rl["stooq"]["status_resumo"] == "INDISPONIVEL_RATE_LIMIT"
+
+        # Simula timeout direto em cross_validate_stooq
+        def stooq_timeout(stooq_sym: str, start: str, end: str, timeout: float) -> pd.DataFrame:
+            raise StooqFetchError("Timeout simulado")
+
+        res_to = cross_validate_stooq(
+            conn,
+            run_id=rep_rl["run_id"],
+            start_date="2026-12-01",
+            end_date="2026-12-18",
+            tickers=["MSFT"],
+            stooq_fetcher=stooq_timeout,
+        )
+        assert res_to["falhas_coleta"] == 1
+        assert res_to["status_resumo"] == "INDISPONIVEL_COM_AVISO"
+    finally:
+        conn.close()
+
+
+def test_relative_strength_windows_1m_3m_12m_against_both_controls(tmp_path: Path) -> None:
+    conn = init_db(db_path=tmp_path / "rs_windows.db")
+    try:
+        # 16 meses de pregões sintéticos (2025-08-01 a 2026-12-18)
+        b_dates = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2025-08-01", "2026-12-18")]
+        n = len(b_dates)
+
+        # Taxas diárias determinísticas por cesta para checagem analítica exata
+        daily_rate_by_cesta = {
+            "COMPUTE_FOUNDRY": 0.0020,  # forte outperformance
+            "CTRL_SP500_EW": 0.0005,    # controle 1 (RSP)
+            "CTRL_SEMIS_EX_CESTA": 0.0010,  # controle 2 (7 semis)
+            "ROBOTICA": 0.0002,         # underperformance vs ambos controles
+        }
+        cesta_by_ticker = {
+            str(r["ticker"]): str(r["cesta_codigo"])
+            for r in conn.execute("SELECT ticker, cesta_codigo FROM cfg_ativos").fetchall()
+        }
+        ticker_by_price_sym = {
+            str(r["ticker_fonte_preco"]): str(r["ticker"])
+            for r in conn.execute("SELECT ticker, ticker_fonte_preco FROM cfg_ativos").fetchall()
+        }
+
+        def make_series(rate: float, offset: int = 0) -> list[float]:
+            return [100.0 * ((1.0 + rate) ** i) for i in range(n - offset)]
+
+        def fetcher(symbol: str, start: str, end: str) -> pd.DataFrame:
+            if symbol == "ABB":
+                return pd.DataFrame()  # força validação em ABBNY
+            if symbol in ("^GSPC", "^NDX"):
+                return _make_ohlcv_df(b_dates, make_series(0.0006))
+            canonical = ticker_by_price_sym.get(symbol, symbol)
+            cesta = cesta_by_ticker.get(canonical, "")
+            rate = daily_rate_by_cesta.get(cesta, 0.0008)
+            if canonical == "CRWV":
+                # CRWV entra no meio da série (após 60 pregões)
+                return _make_ohlcv_df(b_dates[60:], make_series(rate, offset=60))
+            return _make_ohlcv_df(b_dates, make_series(rate))
+
+        rep = ingest_prices(
+            conn,
+            start_date="2025-08-01",
+            end_date="2026-12-18",
+            include_benchmarks=True,
+            run_stooq_validation=False,
+            yfinance_fetcher=fetcher,
+        )
+        assert rep["status"] == "SUCESSO"
+        assert rep["ativos_ok"] == 40
+        assert rep["benchmarks_ok"] == 2
+        assert rep["gaps"]["total_violacoes"] == 0
+
+        b_rep = calculate_and_persist_baskets(conn)
+        assert b_rep["total_cestas"] == 12
+
+        rs_list = query_relative_strength(conn, as_of_date="2026-12-18")
+        assert len(rs_list) == 12
+        by_code = {r["cesta_codigo"]: r for r in rs_list}
+
+        # Controles contra si mesmos têm rs_ratio = 1.0 e excesso = 0.0 em 1M, 3M e 12M
+        for w in ("1m", "3m", "12m"):
+            assert by_code[CTRL_SP500_EW][f"rs_vs_ctrl_sp500_ew_{w}"] == pytest.approx(1.0)
+            assert by_code[CTRL_SP500_EW][f"spread_vs_ctrl_sp500_ew_{w}"] == pytest.approx(0.0)
+            assert by_code[CTRL_SEMIS_EX_CESTA][f"rs_vs_ctrl_semis_{w}"] == pytest.approx(1.0)
+            assert by_code[CTRL_SEMIS_EX_CESTA][f"spread_vs_ctrl_semis_{w}"] == pytest.approx(0.0)
+
+        # COMPUTE_FOUNDRY (0.20%/dia) supera ambos os controles nas 3 janelas
+        cf = by_code["COMPUTE_FOUNDRY"]
+        for w in ("1m", "3m", "12m"):
+            assert cf[f"rs_vs_ctrl_sp500_ew_{w}"] > 1.0
+            assert cf[f"spread_vs_ctrl_sp500_ew_{w}"] > 0.0
+            assert cf[f"rs_vs_ctrl_semis_{w}"] > 1.0
+            assert cf[f"spread_vs_ctrl_semis_{w}"] > 0.0
+
+        # ROBOTICA (0.02%/dia) fica abaixo de ambos os controles nas 3 janelas
+        rob = by_code["ROBOTICA"]
+        for w in ("1m", "3m", "12m"):
+            assert rob[f"rs_vs_ctrl_sp500_ew_{w}"] < 1.0
+            assert rob[f"spread_vs_ctrl_sp500_ew_{w}"] < 0.0
+            assert rob[f"rs_vs_ctrl_semis_{w}"] < 1.0
+            assert rob[f"spread_vs_ctrl_semis_{w}"] < 0.0
+
+        # Valida consistência exata da fórmula RS = (1 + r_cesta) / (1 + r_ctrl) na janela 12M
+        j12 = cf["janelas"]["12M"]["vs_ctrl_sp500_ew"]
+        assert j12 is not None
+        expected_ratio = (1.0 + j12["retorno_cesta"]) / (1.0 + j12["retorno_controle"])
+        assert j12["rs_ratio"] == pytest.approx(expected_ratio, rel=1e-5)
+    finally:
+        conn.close()
+
+
+def test_relative_strength_aligns_end_date_when_basket_is_one_day_ahead_of_control(tmp_path: Path) -> None:
+    conn = init_db(db_path=tmp_path / "rs_align.db")
+    try:
+        # 14 meses de pregões; ABBNY tem 1 pregão extra no final (ex.: fechamento OTC antecipado)
+        b_dates = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2025-10-01", "2026-12-18")]
+        extra_day = ["2026-12-21"]
+
+        def fetcher(symbol: str, start: str, end: str) -> pd.DataFrame:
+            if symbol == "ABB":
+                return pd.DataFrame()
+            if symbol == "ABBNY":
+                all_d = b_dates + extra_day
+                return _make_ohlcv_df(all_d, [100.0 * (1.001**i) for i in range(len(all_d))])
+            return _make_ohlcv_df(b_dates, [100.0 * (1.0005**i) for i in range(len(b_dates))])
+
+        rep = ingest_prices(
+            conn,
+            start_date="2025-10-01",
+            end_date="2026-12-21",
+            tickers=["ROK", "ABB", "FANUY", "RSP", "TXN"],
+            include_benchmarks=False,
+            run_stooq_validation=False,
+            yfinance_fetcher=fetcher,
+        )
+        assert rep["status"] == "SUCESSO"
+        calculate_and_persist_baskets(conn)
+
+        rs = {r["cesta_codigo"]: r for r in query_relative_strength(conn)}
+        rob = rs["ROBOTICA"]
+        assert rob["data_ref"] == "2026-12-21"
+        for w in ("1m", "3m", "12m"):
+            assert rob[f"rs_vs_ctrl_sp500_ew_{w}"] is not None
+            assert rob[f"rs_vs_ctrl_semis_{w}"] is not None
+        assert rob["janelas"]["12M"]["vs_ctrl_sp500_ew"]["data_fim"] == "2026-12-18"
+    finally:
+        conn.close()
+
+
+def test_compute_ew_daily_index_handles_empty_input() -> None:
+    empty_df = compute_ew_daily_index(pd.DataFrame(), ["NVDA", "AMD"])
+    assert empty_df.empty
