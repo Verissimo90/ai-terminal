@@ -557,271 +557,20 @@ def sync_manual_inputs_to_db(
     manual_inputs_path: Path | str = DEFAULT_MANUAL_INPUTS_PATH,
     run_id: int | None = None,
 ) -> dict[str, int]:
-    """Importa entradas de manual_inputs.yaml de forma append-only e idempotente."""
-    path = Path(manual_inputs_path)
-    if not path.exists():
-        return {"inputs_manuais": 0, "vida_util_servidores": 0, "flags_circularidade": 0}
+    """Importa entradas de manual_inputs.yaml de forma append-only e idempotente (com FX se disponível)."""
+    from terminal.ingest.manual import sync_manual_inputs_with_fx
 
-    data = load_yaml(path)
-    now = utc_now_iso()
-    inserted = {"inputs_manuais": 0, "vida_util_servidores": 0, "flags_circularidade": 0}
-
-    def _insert_manual(
-        categoria: str,
-        entidade: str,
-        metrica: str,
-        periodo: str,
-        valor: float,
-        moeda: str,
-        valor_usd: float | None,
-        classe_dado: str,
-        is_proxy: bool,
-        in_sample: bool,
-        fonte: str,
-        data_publicacao: str | None,
-        observacao: str | None,
-        raw_entry: dict[str, Any],
-    ) -> None:
-        hash_origem = _stable_hash(
-            {
-                "categoria": categoria,
-                "entidade": entidade,
-                "metrica": metrica,
-                "periodo": periodo,
-                "valor": float(valor),
-                "moeda": moeda,
-                "fonte": fonte,
-                "raw": raw_entry,
-            }
-        )
-        cur = conn.execute(
-            """
-            INSERT OR IGNORE INTO inputs_manuais (
-                categoria, entidade, metrica, periodo, valor, moeda, valor_usd,
-                classe_dado, is_proxy, in_sample, fonte, data_publicacao, observacao,
-                hash_origem, run_id, registrado_em
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                categoria,
-                entidade,
-                metrica,
-                str(periodo),
-                float(valor),
-                moeda,
-                float(valor_usd) if valor_usd is not None else None,
-                classe_dado,
-                1 if is_proxy else 0,
-                1 if in_sample else 0,
-                fonte,
-                data_publicacao,
-                observacao,
-                hash_origem,
-                run_id,
-                now,
-            ),
-        )
-        if cur.rowcount > 0:
-            inserted["inputs_manuais"] += 1
-
-    with transaction(conn):
-        for entry in data.get("receita_nuvem_trimestral", []) or []:
-            _insert_manual(
-                categoria="RECEITA_NUVEM",
-                entidade=entry["ticker"],
-                metrica=entry.get("metrica", "RECEITA_NUVEM"),
-                periodo=entry["periodo"],
-                valor=entry["valor_usd"],
-                moeda="USD",
-                valor_usd=entry["valor_usd"],
-                classe_dado=entry.get("classe_dado", "C"),
-                is_proxy=bool(entry.get("is_proxy", False)),
-                in_sample=bool(entry.get("in_sample", False)),
-                fonte=entry["fonte"],
-                data_publicacao=entry.get("data_publicacao"),
-                observacao=entry.get("observacao"),
-                raw_entry=entry,
-            )
-
-        for entry in data.get("rpo_backlog_trimestral", []) or []:
-            _insert_manual(
-                categoria="RPO_BACKLOG",
-                entidade=entry["ticker"],
-                metrica=entry.get("metrica", "RPO_TOTAL"),
-                periodo=entry["periodo"],
-                valor=entry["valor_usd"],
-                moeda="USD",
-                valor_usd=entry["valor_usd"],
-                classe_dado=entry.get("classe_dado", "A"),
-                is_proxy=bool(entry.get("is_proxy", False)),
-                in_sample=bool(entry.get("in_sample", False)),
-                fonte=entry["fonte"],
-                data_publicacao=entry.get("data_publicacao"),
-                observacao=entry.get("observacao"),
-                raw_entry=entry,
-            )
-
-        for entry in data.get("emissores_estrangeiros_3_campos", []) or []:
-            moeda = entry["moeda"]
-            campos_estrangeiros = (
-                ("receita", "RECEITA", "receita_usd"),
-                ("capex", "CAPEX", "capex_usd"),
-                ("cfo", "CFO", "cfo_usd"),
-                ("GrossProfit", "GrossProfit", "GrossProfit_usd"),
-                ("lucro_bruto", "GrossProfit", "lucro_bruto_usd"),
-            )
-            seen_metricas: set[str] = set()
-            for campo, metrica_nome, campo_usd in campos_estrangeiros:
-                if campo in entry and entry[campo] is not None and metrica_nome not in seen_metricas:
-                    seen_metricas.add(metrica_nome)
-                    _insert_manual(
-                        categoria="ESTRANGEIRO_3_CAMPOS",
-                        entidade=entry["ticker"],
-                        metrica=metrica_nome,
-                        periodo=entry["periodo"],
-                        valor=entry[campo],
-                        moeda=moeda,
-                        valor_usd=entry.get(campo_usd),
-                        classe_dado=entry.get("classe_dado", "A"),
-                        is_proxy=False,
-                        in_sample=bool(entry.get("in_sample", False)),
-                        fonte=entry["fonte"],
-                        data_publicacao=entry.get("data_publicacao"),
-                        observacao=entry.get("observacao"),
-                        raw_entry={"campo": metrica_nome, **entry},
-                    )
-
-        for entry in data.get("tsmc_receita_mensal", []) or []:
-            _insert_manual(
-                categoria="TSMC_RECEITA_MENSAL",
-                entidade="TSM",
-                metrica="RECEITA_MENSAL_TWD",
-                periodo=entry["periodo"],
-                valor=entry["valor_twd"],
-                moeda="TWD",
-                valor_usd=entry.get("valor_usd"),
-                classe_dado=entry.get("classe_dado", "A"),
-                is_proxy=False,
-                in_sample=bool(entry.get("in_sample", False)),
-                fonte=entry["fonte"],
-                data_publicacao=entry.get("data_publicacao"),
-                observacao=entry.get("observacao"),
-                raw_entry=entry,
-            )
-
-        for entry in data.get("arr_ciberseguranca", []) or []:
-            _insert_manual(
-                categoria="ARR_CIBER",
-                entidade=entry["ticker"],
-                metrica=entry.get("metrica", "ARR"),
-                periodo=entry["periodo"],
-                valor=entry["valor_usd"],
-                moeda="USD",
-                valor_usd=entry["valor_usd"],
-                classe_dado=entry.get("classe_dado", "A"),
-                is_proxy=False,
-                in_sample=bool(entry.get("in_sample", False)),
-                fonte=entry["fonte"],
-                data_publicacao=entry.get("data_publicacao"),
-                observacao=entry.get("observacao"),
-                raw_entry=entry,
-            )
-
-        for entry in data.get("arr_privados", []) or []:
-            _insert_manual(
-                categoria="ARR_PRIVADO",
-                entidade=entry["entidade"],
-                metrica=entry.get("metrica", "ARR_DECLARADO"),
-                periodo=entry["periodo"],
-                valor=entry["valor_usd"],
-                moeda="USD",
-                valor_usd=entry["valor_usd"],
-                classe_dado=entry.get("classe_dado", "C"),
-                is_proxy=False,
-                in_sample=bool(entry.get("in_sample", False)),
-                fonte=entry["fonte"],
-                data_publicacao=entry.get("data_publicacao"),
-                observacao=entry.get("observacao"),
-                raw_entry=entry,
-            )
-
-        for key, categoria, default_entidade, default_classe in (
-            ("p1_benchmarks", "P1_BENCHMARK", "FRONTIER", "C"),
-            ("p2_leiloes_pjm", "PJM_LEILAO", "PJM", "A"),
-            ("p6_ifr_robotica", "IFR_ROBOTICA", "IFR", "A"),
-        ):
-            for entry in data.get(key, []) or []:
-                _insert_manual(
-                    categoria=categoria,
-                    entidade=entry.get("entidade", default_entidade),
-                    metrica=entry["metrica"],
-                    periodo=entry["periodo"],
-                    valor=entry["valor"],
-                    moeda=entry.get("moeda", "USD"),
-                    valor_usd=entry.get("valor_usd"),
-                    classe_dado=entry.get("classe_dado", default_classe),
-                    is_proxy=bool(entry.get("is_proxy", False)),
-                    in_sample=bool(entry.get("in_sample", False)),
-                    fonte=entry["fonte"],
-                    data_publicacao=entry.get("data_publicacao"),
-                    observacao=entry.get("observacao"),
-                    raw_entry=entry,
-                )
-
-        for entry in data.get("vida_util_servidores", []) or []:
-            cur = conn.execute(
-                """
-                INSERT OR IGNORE INTO vida_util_servidores (
-                    ticker, data_efetiva, periodo_quebra, vida_util_anterior_anos,
-                    vida_util_nova_anos, quebra_serie, fonte, observacao, run_id, registrado_em
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    entry["ticker"],
-                    entry["data_efetiva"],
-                    entry["periodo_quebra"],
-                    entry.get("vida_util_anterior_anos"),
-                    float(entry["vida_util_nova_anos"]),
-                    1 if entry.get("quebra_serie", True) else 0,
-                    entry["fonte"],
-                    entry.get("observacao"),
-                    run_id,
-                    now,
-                ),
-            )
-            if cur.rowcount > 0:
-                inserted["vida_util_servidores"] += 1
-
-        for entry in data.get("flags_circularidade", []) or []:
-            hash_origem = _stable_hash(entry)
-            cur = conn.execute(
-                """
-                INSERT OR IGNORE INTO flags_circularidade (
-                    ticker, contraparte, periodo, tipo_evento, valor_estimado_usd,
-                    flag_ativo, classe_dado, fonte_documento, data_documento, resumo,
-                    hash_origem, run_id, registrado_em
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    entry["ticker"],
-                    entry.get("contraparte"),
-                    str(entry["periodo"]),
-                    entry["tipo_evento"],
-                    entry.get("valor_estimado_usd"),
-                    1 if entry.get("flag_ativo", True) else 0,
-                    entry.get("classe_dado", "A"),
-                    entry["fonte_documento"],
-                    entry.get("data_documento"),
-                    entry["resumo"],
-                    hash_origem,
-                    run_id,
-                    now,
-                ),
-            )
-            if cur.rowcount > 0:
-                inserted["flags_circularidade"] += 1
-
-    return inserted
+    counts = sync_manual_inputs_with_fx(
+        conn,
+        manual_inputs_path=manual_inputs_path,
+        run_id=run_id,
+        log_missing_fx=False,
+    )
+    return {
+        "inputs_manuais": int(counts["inputs_manuais"]),
+        "vida_util_servidores": int(counts["vida_util_servidores"]),
+        "flags_circularidade": int(counts["flags_circularidade"]),
+    }
 
 
 _CONCEITO_ALIASES: dict[str, str] = {
@@ -904,6 +653,14 @@ def pit_select_financeiro(
         where_clauses.append(f"periodo IN ({placeholders})")
         params.extend(norm_periodos)
 
+    manual_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(inputs_manuais)").fetchall()}
+    has_fx_cols = {"fx_serie", "fx_operacao", "fx_taxa", "fx_agregacao"}.issubset(manual_cols)
+    manual_fx_select = (
+        "m.fx_serie AS fx_serie, m.fx_operacao AS fx_operacao, m.fx_taxa AS fx_taxa, m.fx_agregacao AS fx_agregacao,"
+        if has_fx_cols
+        else "NULL AS fx_serie, NULL AS fx_operacao, NULL AS fx_taxa, NULL AS fx_agregacao,"
+    )
+
     sql = f"""
         WITH unificado AS (
             SELECT
@@ -930,6 +687,10 @@ def pit_select_financeiro(
                 e.valor AS valor,
                 e.moeda AS moeda,
                 CASE WHEN UPPER(e.moeda) = 'USD' THEN e.valor ELSE NULL END AS valor_usd,
+                NULL AS fx_serie,
+                NULL AS fx_operacao,
+                NULL AS fx_taxa,
+                NULL AS fx_agregacao,
                 'EDGAR' AS origem,
                 1 AS prioridade_fonte,
                 e.classe_dado AS classe_dado,
@@ -976,6 +737,7 @@ def pit_select_financeiro(
                     WHEN UPPER(m.moeda) = 'USD' THEN m.valor
                     ELSE NULL
                 END AS valor_usd,
+                {manual_fx_select}
                 'MANUAL' AS origem,
                 2 AS prioridade_fonte,
                 m.classe_dado AS classe_dado,
@@ -1009,6 +771,10 @@ def pit_select_financeiro(
             valor,
             moeda,
             valor_usd,
+            fx_serie,
+            fx_operacao,
+            fx_taxa,
+            fx_agregacao,
             origem,
             classe_dado,
             derivado,

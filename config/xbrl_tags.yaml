@@ -108,6 +108,7 @@ padrao:
       - { taxonomia: "us-gaap", tag: "ProceedsFromIssuanceOfDebt" }
       - { taxonomia: "us-gaap", tag: "ProceedsFromDebtNetOfIssuanceCosts" }
       - { taxonomia: "us-gaap", tag: "ProceedsFromIssuanceOfSeniorLongTermDebt" }
+      - { taxonomia: "us-gaap", tag: "ProceedsFromDebtMaturingInMoreThanThreeMonths" }
 
   amortizacao_divida:
     tipo_fluxo: FLUXO_YTD
@@ -118,6 +119,9 @@ padrao:
       - { taxonomia: "us-gaap", tag: "RepaymentsOfLongTermDebt" }
       - { taxonomia: "us-gaap", tag: "RepaymentsOfDebt" }
       - { taxonomia: "us-gaap", tag: "RepaymentsOfSeniorDebt" }
+      - { taxonomia: "us-gaap", tag: "RepaymentsOfDebtMaturingInMoreThanThreeMonths" }
+      - { taxonomia: "us-gaap", tag: "RepaymentsOfDebtAndCapitalLeaseObligations" }
+      - { taxonomia: "us-gaap", tag: "RepaymentsOfLongTermDebtAndCapitalSecurities" }
 
   rpo_total:
     tipo_fluxo: SALDO
@@ -126,6 +130,14 @@ padrao:
     observacao: "Obrigações de desempenho remanescentes (P3.1, P3.4, P5.1); complementar com manual_inputs.yaml quando fora do XBRL."
     tags:
       - { taxonomia: "us-gaap", tag: "RevenueRemainingPerformanceObligation" }
+
+  crpo:
+    tipo_fluxo: SALDO
+    unidade: USD
+    derivar_q4: false
+    observacao: "cRPO quando eventualmente disponível em XBRL (normalmente complementado via manual_inputs.yaml sem quebrar se ausente)."
+    tags:
+      - { taxonomia: "us-gaap", tag: "CurrentRemainingPerformanceObligation" }
 
 emissores:
   MSFT:
@@ -137,6 +149,14 @@ emissores:
     depreciacao_amortizacao:
       - { taxonomia: "us-gaap", tag: "DepreciationAmortizationAndOther" }
       - { taxonomia: "us-gaap", tag: "DepreciationDepletionAndAmortization" }
+    emissao_divida:
+      - { taxonomia: "us-gaap", tag: "ProceedsFromDebtMaturingInMoreThanThreeMonths" }
+      - { taxonomia: "us-gaap", tag: "ProceedsFromIssuanceOfLongTermDebt" }
+      - { taxonomia: "us-gaap", tag: "ProceedsFromIssuanceOfDebt" }
+    amortizacao_divida:
+      - { taxonomia: "us-gaap", tag: "RepaymentsOfDebtMaturingInMoreThanThreeMonths" }
+      - { taxonomia: "us-gaap", tag: "RepaymentsOfLongTermDebt" }
+      - { taxonomia: "us-gaap", tag: "RepaymentsOfDebt" }
 
   GOOGL:
     capex_caixa:
@@ -146,6 +166,13 @@ emissores:
       - { taxonomia: "us-gaap", tag: "Depreciation" }
     custo_mercadoria_vendida:
       - { taxonomia: "us-gaap", tag: "CostOfRevenue" }
+    emissao_divida:
+      - { taxonomia: "us-gaap", tag: "ProceedsFromDebtNetOfIssuanceCosts" }
+      - { taxonomia: "us-gaap", tag: "ProceedsFromIssuanceOfLongTermDebt" }
+    amortizacao_divida:
+      - { taxonomia: "us-gaap", tag: "RepaymentsOfDebtAndCapitalLeaseObligations" }
+      - { taxonomia: "us-gaap", tag: "RepaymentsOfLongTermDebt" }
+      - { taxonomia: "us-gaap", tag: "RepaymentsOfDebt" }
 
   AMZN:
     capex_caixa:
@@ -157,6 +184,12 @@ emissores:
     depreciacao_amortizacao:
       - { taxonomia: "us-gaap", tag: "DepreciationDepletionAndAmortization" }
       - { taxonomia: "us-gaap", tag: "DepreciationAndAmortization" }
+    emissao_divida:
+      - { taxonomia: "us-gaap", tag: "ProceedsFromIssuanceOfLongTermDebt" }
+      - { taxonomia: "us-gaap", tag: "ProceedsFromIssuanceOfDebt" }
+    amortizacao_divida:
+      - { taxonomia: "us-gaap", tag: "RepaymentsOfLongTermDebt" }
+      - { taxonomia: "us-gaap", tag: "RepaymentsOfDebt" }
 
   META:
     capex_caixa:
@@ -167,6 +200,12 @@ emissores:
     depreciacao_amortizacao:
       - { taxonomia: "us-gaap", tag: "DepreciationDepletionAndAmortization" }
       - { taxonomia: "us-gaap", tag: "Depreciation" }
+    emissao_divida:
+      - { taxonomia: "us-gaap", tag: "ProceedsFromIssuanceOfLongTermDebt" }
+      - { taxonomia: "us-gaap", tag: "ProceedsFromIssuanceOfDebt" }
+    amortizacao_divida:
+      - { taxonomia: "us-gaap", tag: "RepaymentsOfLongTermDebt" }
+      - { taxonomia: "us-gaap", tag: "RepaymentsOfDebt" }
 
   NVDA:
     capex_caixa:

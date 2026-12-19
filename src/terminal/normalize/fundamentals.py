@@ -29,15 +29,39 @@ from terminal.normalize.calendar import (
     DEFAULT_MAX_DESVIO_DIAS,
     CalendarizationError,
     classify_period_duration,
+    detect_quarter_sequence_gaps,
     format_quarter,
     map_end_date_to_calendar_quarter,
     parse_iso_date,
     parse_quarter_str,
     previous_quarters,
     quarter_to_index,
+    shift_quarter,
 )
 
 HYPERSCALER_TICKERS: tuple[str, ...] = ("MSFT", "AMZN", "GOOGL", "META")
+SEMIS_DIO_TICKERS: tuple[str, ...] = ("NVDA", "AMD", "MU", "AVGO")
+CHAIN_US_EXTRA_TICKERS: tuple[str, ...] = (
+    "NOW",
+    "CRM",
+    "SNOW",
+    "DDOG",
+    "MDB",
+    "NET",
+    "CRWD",
+    "PANW",
+    "ORCL",
+    "VRT",
+    "ETN",
+    "GEV",
+    "VST",
+    "MRVL",
+    "COHR",
+    "LITE",
+    "AMKR",
+    "ROK",
+    "CRWV",
+)
 
 ALLOWED_SEC_FORMS: frozenset[str] = frozenset({"10-Q", "10-K", "10-Q/A", "10-K/A"})
 
@@ -50,7 +74,13 @@ CONCEITO_TO_FIELD: dict[str, str] = {
     "capex_total": "CAPEX_total",
     "depreciacao_amortizacao": "DA",
     "lucro_bruto": "GrossProfit",
+    "custo_mercadoria_vendida": "COGS",
     "lucro_operacional": "OpIncome",
+    "estoques": "Inventory",
+    "emissao_divida": "Divida_emissao",
+    "amortizacao_divida": "Divida_pagamento",
+    "rpo_total": "RPO",
+    "crpo": "cRPO",
 }
 
 FIELD_TO_CONCEITO: dict[str, str] = {v: k for k, v in CONCEITO_TO_FIELD.items()}
@@ -64,6 +94,32 @@ HYPERSCALER_SOURCE_CONCEITOS: tuple[str, ...] = (
     "lucro_bruto",
     "custo_mercadoria_vendida",
     "lucro_operacional",
+    "emissao_divida",
+    "amortizacao_divida",
+    "rpo_total",
+)
+
+SEMIS_DIO_SOURCE_CONCEITOS: tuple[str, ...] = (
+    "receita_total",
+    "lucro_bruto",
+    "custo_mercadoria_vendida",
+    "estoques",
+    "lucro_operacional",
+    "cfo",
+    "capex_caixa",
+    "capex_arrendamento_financeiro",
+)
+
+CHAIN_US_SOURCE_CONCEITOS: tuple[str, ...] = (
+    "receita_total",
+    "lucro_bruto",
+    "custo_mercadoria_vendida",
+    "lucro_operacional",
+    "cfo",
+    "capex_caixa",
+    "capex_arrendamento_financeiro",
+    "rpo_total",
+    "crpo",
 )
 
 CORE_OUTPUT_FIELDS: tuple[str, ...] = (
@@ -76,6 +132,33 @@ CORE_OUTPUT_FIELDS: tuple[str, ...] = (
     "GrossProfit",
     "OpIncome",
 )
+
+FLOW_OUTPUT_FIELDS: tuple[str, ...] = (
+    *CORE_OUTPUT_FIELDS,
+    "COGS",
+    "Divida_emissao",
+    "Divida_pagamento",
+)
+
+BALANCE_OUTPUT_FIELDS: tuple[str, ...] = (
+    "Inventory",
+    "RPO",
+    "cRPO",
+)
+
+SPORADIC_FINANCING_CONCEITOS: frozenset[str] = frozenset({"emissao_divida", "amortizacao_divida"})
+
+
+def get_source_conceitos_for_ticker(ticker: str) -> tuple[str, ...]:
+    """Retorna a lista de conceitos XBRL a extrair conforme o papel do emissor no universo."""
+    t = ticker.strip().upper()
+    if t in HYPERSCALER_TICKERS:
+        return HYPERSCALER_SOURCE_CONCEITOS
+    if t in SEMIS_DIO_TICKERS:
+        return SEMIS_DIO_SOURCE_CONCEITOS
+    if t == "CRWV":
+        return (*CHAIN_US_SOURCE_CONCEITOS, "emissao_divida", "amortizacao_divida")
+    return CHAIN_US_SOURCE_CONCEITOS
 
 DEFAULT_IN_SAMPLE_CUTOFF = "2026-12-18"
 
@@ -434,6 +517,9 @@ def _normalize_single_tag_flows(
             except CalendarizationError:
                 pass
         elif f.duration_kind == "FY":
+            # Somente 10-K / 10-K/A reportam ano fiscal completo (evita TTM de 12M divulgado em 10-Q, ex.: AMZN)
+            if not f.form_sec.startswith("10-K"):
+                continue
             fy_facts.append(f)
             try:
                 cq = map_end_date_to_calendar_quarter(f.end, max_desvio_dias=max_desvio_dias)
@@ -498,39 +584,69 @@ def _normalize_single_tag_flows(
         ytd_9m: RawPeriodFact | None = b["ytd_9m"]
         fy: RawPeriodFact | None = b["fy"]
 
+        is_sporadic_fin = conceito in SPORADIC_FINANCING_CONCEITOS
+
         # Derivação Q2 = 6M - Q1 (quando Q2 isolado não foi reportado diretamente)
-        if ytd_6m is not None and q1 is not None:
+        if ytd_6m is not None:
             try:
                 cq2 = map_end_date_to_calendar_quarter(ytd_6m.end, max_desvio_dias=max_desvio_dias)
             except CalendarizationError:
                 cq2 = None
             if cq2 is not None and cq2.periodo not in standalone_by_quarter:
-                q2_start = (q1.end + timedelta(days=1)).isoformat()
-                filed_q2 = max(ytd_6m.filed_at, q1.filed_at)
-                standalone_by_quarter[cq2.periodo] = NormalizedEdgarFact(
-                    ticker=ticker,
-                    cik=cik,
-                    conceito=conceito,
-                    frame_calendario=cq2.frame_calendario,
-                    ano_calendario=cq2.ano,
-                    trimestre_calendario=cq2.trimestre,
-                    tipo_periodo="Q",
-                    data_inicio=q2_start,
-                    data_fim=ytd_6m.end.isoformat(),
-                    valor=round(ytd_6m.valor - q1.valor, 6),
-                    unidade=ytd_6m.unidade,
-                    moeda=ytd_6m.unidade if len(ytd_6m.unidade) == 3 else "USD",
-                    taxonomia=ytd_6m.taxonomia,
-                    tag_xbrl=ytd_6m.tag_xbrl,
-                    form_sec=ytd_6m.form_sec,
-                    accession_number=ytd_6m.accession_number,
-                    filed_at=filed_q2,
-                    derivado=1,
-                    formula_derivacao="YTD_6M - Q1",
-                    classe_dado="B",
-                    in_sample=_is_in_sample(filed_q2, in_sample_cutoff),
-                    desvio_dias=cq2.desvio_dias,
-                )
+                if q1 is not None:
+                    q2_start = (q1.end + timedelta(days=1)).isoformat()
+                    filed_q2 = max(ytd_6m.filed_at, q1.filed_at)
+                    standalone_by_quarter[cq2.periodo] = NormalizedEdgarFact(
+                        ticker=ticker,
+                        cik=cik,
+                        conceito=conceito,
+                        frame_calendario=cq2.frame_calendario,
+                        ano_calendario=cq2.ano,
+                        trimestre_calendario=cq2.trimestre,
+                        tipo_periodo="Q",
+                        data_inicio=q2_start,
+                        data_fim=ytd_6m.end.isoformat(),
+                        valor=round(ytd_6m.valor - q1.valor, 6),
+                        unidade=ytd_6m.unidade,
+                        moeda=ytd_6m.unidade if len(ytd_6m.unidade) == 3 else "USD",
+                        taxonomia=ytd_6m.taxonomia,
+                        tag_xbrl=ytd_6m.tag_xbrl,
+                        form_sec=ytd_6m.form_sec,
+                        accession_number=ytd_6m.accession_number,
+                        filed_at=filed_q2,
+                        derivado=1,
+                        formula_derivacao="YTD_6M - Q1",
+                        classe_dado="B",
+                        in_sample=_is_in_sample(filed_q2, in_sample_cutoff),
+                        desvio_dias=cq2.desvio_dias,
+                    )
+                elif is_sporadic_fin:
+                    # Fluxo esporádico de financiamento omitido no Q1 10-Q (ex.: emissão $0 no Q1)
+                    q2_start = (fy_start + timedelta(days=90)).isoformat()
+                    standalone_by_quarter[cq2.periodo] = NormalizedEdgarFact(
+                        ticker=ticker,
+                        cik=cik,
+                        conceito=conceito,
+                        frame_calendario=cq2.frame_calendario,
+                        ano_calendario=cq2.ano,
+                        trimestre_calendario=cq2.trimestre,
+                        tipo_periodo="Q",
+                        data_inicio=q2_start,
+                        data_fim=ytd_6m.end.isoformat(),
+                        valor=round(ytd_6m.valor, 6),
+                        unidade=ytd_6m.unidade,
+                        moeda=ytd_6m.unidade if len(ytd_6m.unidade) == 3 else "USD",
+                        taxonomia=ytd_6m.taxonomia,
+                        tag_xbrl=ytd_6m.tag_xbrl,
+                        form_sec=ytd_6m.form_sec,
+                        accession_number=ytd_6m.accession_number,
+                        filed_at=ytd_6m.filed_at,
+                        derivado=1,
+                        formula_derivacao="YTD_6M - 0 (Q1 ausente)",
+                        classe_dado="B",
+                        in_sample=_is_in_sample(ytd_6m.filed_at, in_sample_cutoff),
+                        desvio_dias=cq2.desvio_dias,
+                    )
 
         # Derivação Q3 = 9M - 6M (ou fallback 9M - (Q1 + Q2))
         if ytd_9m is not None:
@@ -599,6 +715,37 @@ def _normalize_single_tag_flows(
                                 in_sample=_is_in_sample(filed_q3, in_sample_cutoff),
                                 desvio_dias=cq3.desvio_dias,
                             )
+                    elif is_sporadic_fin:
+                        prior_vals = [
+                            standalone_by_quarter[p].valor
+                            for p in (p_q1, p_q2)
+                            if p in standalone_by_quarter
+                        ]
+                        q3_start = (fy_start + timedelta(days=180)).isoformat()
+                        standalone_by_quarter[cq3.periodo] = NormalizedEdgarFact(
+                            ticker=ticker,
+                            cik=cik,
+                            conceito=conceito,
+                            frame_calendario=cq3.frame_calendario,
+                            ano_calendario=cq3.ano,
+                            trimestre_calendario=cq3.trimestre,
+                            tipo_periodo="Q",
+                            data_inicio=q3_start,
+                            data_fim=ytd_9m.end.isoformat(),
+                            valor=round(ytd_9m.valor - sum(prior_vals), 6),
+                            unidade=ytd_9m.unidade,
+                            moeda=ytd_9m.unidade if len(ytd_9m.unidade) == 3 else "USD",
+                            taxonomia=ytd_9m.taxonomia,
+                            tag_xbrl=ytd_9m.tag_xbrl,
+                            form_sec=ytd_9m.form_sec,
+                            accession_number=ytd_9m.accession_number,
+                            filed_at=ytd_9m.filed_at,
+                            derivado=1,
+                            formula_derivacao="YTD_9M - prior_Q (ausentes=0)",
+                            classe_dado="B",
+                            in_sample=_is_in_sample(ytd_9m.filed_at, in_sample_cutoff),
+                            desvio_dias=cq3.desvio_dias,
+                        )
 
         # Derivação Q4 = FY - 9M (preferencial) ou fallback FY - (Q1 + Q2 + Q3)
         if derivar_q4 and fy is not None:
@@ -665,6 +812,38 @@ def _normalize_single_tag_flows(
                                 in_sample=_is_in_sample(filed_q4, in_sample_cutoff),
                                 desvio_dias=cq4.desvio_dias,
                             )
+                    elif is_sporadic_fin:
+                        prior_vals = [
+                            standalone_by_quarter[p].valor
+                            for p in prev3
+                            if p in standalone_by_quarter
+                        ]
+                        q4_start = (fy_start + timedelta(days=270)).isoformat()
+                        formula = "FY_ZERO" if fy.valor == 0.0 and not prior_vals else "FY - prior_Q (ausentes=0)"
+                        standalone_by_quarter[cq4.periodo] = NormalizedEdgarFact(
+                            ticker=ticker,
+                            cik=cik,
+                            conceito=conceito,
+                            frame_calendario=cq4.frame_calendario,
+                            ano_calendario=cq4.ano,
+                            trimestre_calendario=cq4.trimestre,
+                            tipo_periodo="Q",
+                            data_inicio=q4_start,
+                            data_fim=fy.end.isoformat(),
+                            valor=round(fy.valor - sum(prior_vals), 6),
+                            unidade=fy.unidade,
+                            moeda=fy.unidade if len(fy.unidade) == 3 else "USD",
+                            taxonomia=fy.taxonomia,
+                            tag_xbrl=fy.tag_xbrl,
+                            form_sec=fy.form_sec,
+                            accession_number=fy.accession_number,
+                            filed_at=fy.filed_at,
+                            derivado=1,
+                            formula_derivacao=formula,
+                            classe_dado="B",
+                            in_sample=_is_in_sample(fy.filed_at, in_sample_cutoff),
+                            desvio_dias=cq4.desvio_dias,
+                        )
 
     return standalone_by_quarter, audit_raw_facts
 
@@ -919,6 +1098,157 @@ def build_derived_issuer_facts(
             }
         )
 
+    # Derivação auxiliar simétrica: COGS = Revenue - GrossProfit quando COGS ausente (útil para P2.4 DIO_TTM)
+    cogs_map = enriched.setdefault("custo_mercadoria_vendida", {})
+    derived_cogs_quarters: list[str] = []
+    for periodo, rev in sorted(rev_map.items(), key=lambda kv: quarter_to_index(*parse_quarter_str(kv[0]))):
+        if periodo in cogs_map:
+            continue
+        gp = gp_map.get(periodo)
+        if gp is None or gp.tag_xbrl == "Revenue_minus_COGS":
+            continue
+        filed_cogs = max(rev.filed_at, gp.filed_at)
+        cogs_map[periodo] = NormalizedEdgarFact(
+            ticker=ticker,
+            cik=cik,
+            conceito="custo_mercadoria_vendida",
+            frame_calendario=rev.frame_calendario,
+            ano_calendario=rev.ano_calendario,
+            trimestre_calendario=rev.trimestre_calendario,
+            tipo_periodo="Q",
+            data_inicio=rev.data_inicio,
+            data_fim=rev.data_fim,
+            valor=round(rev.valor - gp.valor, 6),
+            unidade="USD",
+            moeda="USD",
+            taxonomia="derived",
+            tag_xbrl="Revenue_minus_GrossProfit",
+            form_sec=rev.form_sec,
+            accession_number=rev.accession_number,
+            filed_at=filed_cogs,
+            derivado=1,
+            formula_derivacao="receita_total - lucro_bruto",
+            classe_dado="B",
+            in_sample=_is_in_sample(filed_cogs, in_sample_cutoff),
+            desvio_dias=rev.desvio_dias,
+        )
+        derived_cogs_quarters.append(periodo)
+
+    if derived_cogs_quarters:
+        notes.append(
+            {
+                "regra": "COGS_DERIVADO_GROSS_PROFIT",
+                "severidade": "INFO",
+                "detalhes": {
+                    "ticker": ticker,
+                    "n_trimestres": len(derived_cogs_quarters),
+                    "primeiro_trimestre": derived_cogs_quarters[0],
+                    "ultimo_trimestre": derived_cogs_quarters[-1],
+                    "formula": "receita_total - lucro_bruto",
+                },
+            }
+        )
+
+    # Big4 (P4.4): documenta componentes de dívida ausentes em trimestres onde o fluxo de caixa (CFO/CAPEX) foi reportado
+    t_upper = ticker.strip().upper()
+    if t_upper in HYPERSCALER_TICKERS:
+        cf_anchor_map = enriched.get("cfo") or capex_caixa_map
+        for conceito_div, regra_nome in (
+            ("emissao_divida", "DIVIDA_EMISSAO_AUSENTE_ASSUMIDO_ZERO"),
+            ("amortizacao_divida", "DIVIDA_PAGAMENTO_AUSENTE_ASSUMIDO_ZERO"),
+        ):
+            div_map = enriched.setdefault(conceito_div, {})
+            had_any_reported = len(div_map) > 0
+            missing_div_q: list[str] = []
+            for periodo, anchor in sorted(
+                cf_anchor_map.items(),
+                key=lambda kv: quarter_to_index(*parse_quarter_str(kv[0])),
+            ):
+                if periodo in div_map:
+                    continue
+                missing_div_q.append(periodo)
+                div_map[periodo] = NormalizedEdgarFact(
+                    ticker=ticker,
+                    cik=cik,
+                    conceito=conceito_div,
+                    frame_calendario=anchor.frame_calendario,
+                    ano_calendario=anchor.ano_calendario,
+                    trimestre_calendario=anchor.trimestre_calendario,
+                    tipo_periodo="Q",
+                    data_inicio=anchor.data_inicio,
+                    data_fim=anchor.data_fim,
+                    valor=0.0,
+                    unidade="USD",
+                    moeda="USD",
+                    taxonomia="derived",
+                    tag_xbrl="AUSENTE_OU_NA_ASSUMIDO_ZERO",
+                    form_sec=anchor.form_sec,
+                    accession_number=anchor.accession_number,
+                    filed_at=anchor.filed_at,
+                    derivado=1,
+                    formula_derivacao="AUSENTE_OU_NA_ASSUMIDO_ZERO",
+                    classe_dado="B",
+                    in_sample=_is_in_sample(anchor.filed_at, in_sample_cutoff),
+                    desvio_dias=anchor.desvio_dias,
+                )
+            if missing_div_q:
+                notes.append(
+                    {
+                        "regra": regra_nome,
+                        "severidade": "INFO" if had_any_reported else "ALERTA",
+                        "detalhes": {
+                            "ticker": ticker,
+                            "conceito": conceito_div,
+                            "reportado_em_algum_trimestre": had_any_reported,
+                            "n_trimestres_ausentes": len(missing_div_q),
+                            "primeiro_trimestre": missing_div_q[0],
+                            "ultimo_trimestre": missing_div_q[-1],
+                            "nota": (
+                                f"{conceito_div} ausente em trimestres com fluxo de caixa reportado; "
+                                "registrado como 0 (derivado Classe B) para cálculo auditável de P4.4."
+                            ),
+                        },
+                    }
+                )
+
+    # Auditoria de lacunas internas e conceitos obrigatórios ausentes (nunca interpolar!)
+    required_concepts: list[str] = ["receita_total", "lucro_bruto", "lucro_operacional", "cfo", "capex_caixa"]
+    if t_upper in SEMIS_DIO_TICKERS:
+        required_concepts.extend(["custo_mercadoria_vendida", "estoques"])
+    for req_conc in required_concepts:
+        cmap = enriched.get(req_conc, {})
+        if not cmap:
+            notes.append(
+                {
+                    "regra": "CONCEITO_OBRIGATORIO_AUSENTE_EDGAR",
+                    "severidade": "ALERTA",
+                    "detalhes": {
+                        "ticker": ticker,
+                        "conceito": req_conc,
+                        "nota": "Nenhum fato XBRL encontrado; nunca preenchido por interpolação.",
+                    },
+                }
+            )
+            continue
+        periods_2021 = [
+            p for p in cmap if quarter_to_index(*parse_quarter_str(p)) >= quarter_to_index(2021, 1)
+        ]
+        gaps = detect_quarter_sequence_gaps(periods_2021)
+        if gaps:
+            notes.append(
+                {
+                    "regra": "GAP_TRIMESTRAL_EDGAR",
+                    "severidade": "ALERTA",
+                    "detalhes": {
+                        "ticker": ticker,
+                        "conceito": req_conc,
+                        "trimestres_ausentes": gaps,
+                        "n_gaps": len(gaps),
+                        "nota": "Lacuna trimestral detectada no XBRL; mantida como ausente sem interpolação.",
+                    },
+                }
+            )
+
     return enriched, notes
 
 
@@ -929,9 +1259,10 @@ def compute_issuer_ttm_dataframe(
 ) -> pd.DataFrame:
     """Calcula métricas TTM (soma móvel de 4 trimestres calendário consecutivos) por emissor.
 
-    ``quarterly_records`` deve conter linhas com:
-    ``ticker``, ``conceito``, ``periodo`` (ou ``frame_calendario``), ``valor``, ``filed_at``,
-    ``derivado``, ``formula_derivacao``.
+    Inclui métricas MVP 1 (Big4) e MVP 2 Bloco 3A:
+    - ``P4_4``: ``(Divida_emissao_TTM - Divida_pagamento_TTM) / CAPEX_total_TTM``
+    - ``DIO_TTM`` (``P2.4``): ``(Inventory / COGS_TTM) * 365`` + ``DIO_TTM_YoY`` / ``DIO_TTM_YoY_dias``
+    - ``Revenue_TTM_YoY`` e ``GrossProfit_TTM_YoY`` (base para ``P3.2`` e ``Share_jusante`` do Sinal 4)
     """
     cols = [
         "entidade",
@@ -943,14 +1274,24 @@ def compute_issuer_ttm_dataframe(
         "tem_derivado_ttm",
         "n_campos_derivados_trimestre",
         "notas_derivacao",
-        *CORE_OUTPUT_FIELDS,
-        *(f"{f}_TTM" for f in CORE_OUTPUT_FIELDS),
+        *FLOW_OUTPUT_FIELDS,
+        *BALANCE_OUTPUT_FIELDS,
+        *(f"{f}_TTM" for f in FLOW_OUTPUT_FIELDS),
+        "Revenue_TTM_YoY",
+        "GrossProfit_TTM_YoY",
+        "Divida_liquida_emissao_TTM",
+        "P4_4",
+        "DIO_TTM",
+        "DIO_TTM_YoY",
+        "DIO_TTM_YoY_dias",
         "CAPEX_sobre_CFO",
         "DA_sobre_Receita",
         "CAPEX_sobre_Receita",
         "FCF_Margin_Exibicao",
         "cobertura_ok",
         "cobertura_da_ok",
+        "cobertura_p4_4_ok",
+        "cobertura_dio_ok",
         "n_emissores",
     ]
     if not quarterly_records:
@@ -981,11 +1322,11 @@ def compute_issuer_ttm_dataframe(
 
     for ticker, period_map in sorted(by_ticker.items()):
         sorted_periods = sorted(period_map.keys(), key=lambda p: quarter_to_index(*parse_quarter_str(p)))
+        # Pré-calcula todos os períodos para viabilizar YoY exato contra t-4 antes do filtro min_periodo
+        computed_by_period: dict[str, dict[str, Any]] = {}
+
         for periodo in sorted_periods:
             ano, tri = parse_quarter_str(periodo)
-            if min_idx is not None and quarter_to_index(ano, tri) < min_idx:
-                continue
-
             q_data = period_map[periodo]
             window = previous_quarters(periodo, count=4)
 
@@ -997,7 +1338,6 @@ def compute_issuer_ttm_dataframe(
                 for fname, v in q_data.items()
                 if v["derivado"] == 1
             ]
-            # Verifica se algum campo núcleo nos 4 trimestres da janela TTM é derivado
             tem_deriv_ttm = False
             for wp in window:
                 wdata = period_map.get(wp, {})
@@ -1017,12 +1357,14 @@ def compute_issuer_ttm_dataframe(
                 "notas_derivacao": "; ".join(derived_fields_q) if derived_fields_q else "Reportado (Classe A)",
             }
 
-            # Valores trimestrais isolados
-            for field in CORE_OUTPUT_FIELDS:
+            # Valores trimestrais isolados (fluxos) e saldos de fim de trimestre
+            for field in FLOW_OUTPUT_FIELDS:
+                row[field] = q_data[field]["valor"] if field in q_data else None
+            for field in BALANCE_OUTPUT_FIELDS:
                 row[field] = q_data[field]["valor"] if field in q_data else None
 
-            # Somas TTM de 4 trimestres calendário consecutivos
-            for field in CORE_OUTPUT_FIELDS:
+            # Somas TTM de 4 trimestres calendário consecutivos (apenas fluxos!)
+            for field in FLOW_OUTPUT_FIELDS:
                 vals = [
                     period_map[wp][field]["valor"]
                     for wp in window
@@ -1034,6 +1376,27 @@ def compute_issuer_ttm_dataframe(
             cfo_ttm = row["CFO_TTM"]
             rev_ttm = row["Revenue_TTM"]
             da_ttm = row["DA_TTM"]
+            cogs_ttm = row["COGS_TTM"]
+            inv_q = row["Inventory"]
+            div_iss_ttm = row["Divida_emissao_TTM"]
+            div_rep_ttm = row["Divida_pagamento_TTM"]
+
+            div_liq_ttm = (
+                round(div_iss_ttm - div_rep_ttm, 6)
+                if (div_iss_ttm is not None and div_rep_ttm is not None)
+                else None
+            )
+            row["Divida_liquida_emissao_TTM"] = div_liq_ttm
+            row["P4_4"] = (
+                round(div_liq_ttm / capex_ttm, 6)
+                if (div_liq_ttm is not None and capex_ttm is not None and capex_ttm > 0)
+                else None
+            )
+            row["DIO_TTM"] = (
+                round((inv_q / cogs_ttm) * 365.0, 6)
+                if (inv_q is not None and cogs_ttm is not None and cogs_ttm > 0)
+                else None
+            )
 
             row["CAPEX_sobre_CFO"] = (
                 round(capex_ttm / cfo_ttm, 6)
@@ -1065,7 +1428,49 @@ def compute_issuer_ttm_dataframe(
                 else 0
             )
             row["cobertura_da_ok"] = 1 if (da_ttm is not None and rev_ttm is not None) else 0
+            row["cobertura_p4_4_ok"] = 1 if row["P4_4"] is not None else 0
+            row["cobertura_dio_ok"] = 1 if row["DIO_TTM"] is not None else 0
             row["n_emissores"] = 1
+            computed_by_period[periodo] = row
+
+        # Segunda passagem: calcula YoY contra exatamente 4 trimestres anteriores (t - 4)
+        for periodo in sorted_periods:
+            row = computed_by_period[periodo]
+            prev_p = shift_quarter(periodo, -4)
+            prev_row = computed_by_period.get(prev_p)
+
+            rev_now = row["Revenue_TTM"]
+            rev_prev = prev_row["Revenue_TTM"] if prev_row else None
+            row["Revenue_TTM_YoY"] = (
+                round((rev_now / rev_prev) - 1.0, 6)
+                if (rev_now is not None and rev_prev is not None and rev_prev > 0)
+                else None
+            )
+
+            gp_now = row["GrossProfit_TTM"]
+            gp_prev = prev_row["GrossProfit_TTM"] if prev_row else None
+            row["GrossProfit_TTM_YoY"] = (
+                round((gp_now / gp_prev) - 1.0, 6)
+                if (gp_now is not None and gp_prev is not None and gp_prev > 0)
+                else None
+            )
+
+            dio_now = row["DIO_TTM"]
+            dio_prev = prev_row["DIO_TTM"] if prev_row else None
+            row["DIO_TTM_YoY"] = (
+                round((dio_now / dio_prev) - 1.0, 6)
+                if (dio_now is not None and dio_prev is not None and dio_prev > 0)
+                else None
+            )
+            row["DIO_TTM_YoY_dias"] = (
+                round(dio_now - dio_prev, 6)
+                if (dio_now is not None and dio_prev is not None)
+                else None
+            )
+
+            ano, tri = parse_quarter_str(periodo)
+            if min_idx is not None and quarter_to_index(ano, tri) < min_idx:
+                continue
             out_rows.append(row)
 
     df = pd.DataFrame.from_records(out_rows, columns=cols)
@@ -1089,7 +1494,9 @@ def compute_big4_consolidated_ttm(
     if sub.empty:
         return pd.DataFrame(columns=issuer_ttm_df.columns)
 
-    out_rows: list[dict[str, Any]] = []
+    by_period: dict[str, dict[str, Any]] = {}
+    ordered_periods: list[str] = []
+
     for (ano, tri, periodo), grp in sub.groupby(["ano_calendario", "trimestre_calendario", "periodo"], sort=True):
         present_tickers = sorted(grp["entidade"].unique().tolist())
         n_emissores = len(present_tickers)
@@ -1112,17 +1519,43 @@ def compute_big4_consolidated_ttm(
             "notas_derivacao": f"Consolidado Big4 ({n_emissores}/{len(expected)} emissores; inclui derivados Classe B)",
         }
 
-        for field in CORE_OUTPUT_FIELDS:
-            s_q = grp[field].dropna()
-            row[field] = round(float(s_q.sum()), 6) if len(s_q) == n_emissores and n_emissores > 0 else None
+        for field in FLOW_OUTPUT_FIELDS:
+            if field in grp.columns:
+                s_q = grp[field].dropna()
+                row[field] = round(float(s_q.sum()), 6) if len(s_q) == n_emissores and n_emissores > 0 else None
+            else:
+                row[field] = None
             ttm_col = f"{field}_TTM"
-            s_ttm = grp[ttm_col].dropna()
-            row[ttm_col] = round(float(s_ttm.sum()), 6) if len(s_ttm) == n_emissores and n_emissores > 0 else None
+            if ttm_col in grp.columns:
+                s_ttm = grp[ttm_col].dropna()
+                row[ttm_col] = round(float(s_ttm.sum()), 6) if len(s_ttm) == n_emissores and n_emissores > 0 else None
+            else:
+                row[ttm_col] = None
+
+        for field in BALANCE_OUTPUT_FIELDS:
+            row[field] = None
 
         capex_ttm = row["CAPEX_total_TTM"]
         cfo_ttm = row["CFO_TTM"]
         rev_ttm = row["Revenue_TTM"]
         da_ttm = row["DA_TTM"]
+        div_iss_ttm = row["Divida_emissao_TTM"]
+        div_rep_ttm = row["Divida_pagamento_TTM"]
+
+        div_liq_ttm = (
+            round(div_iss_ttm - div_rep_ttm, 6)
+            if (div_iss_ttm is not None and div_rep_ttm is not None)
+            else None
+        )
+        row["Divida_liquida_emissao_TTM"] = div_liq_ttm
+        row["P4_4"] = (
+            round(div_liq_ttm / capex_ttm, 6)
+            if (div_liq_ttm is not None and capex_ttm is not None and capex_ttm > 0)
+            else None
+        )
+        row["DIO_TTM"] = None
+        row["DIO_TTM_YoY"] = None
+        row["DIO_TTM_YoY_dias"] = None
 
         row["CAPEX_sobre_CFO"] = (
             round(capex_ttm / cfo_ttm, 6)
@@ -1157,7 +1590,31 @@ def compute_big4_consolidated_ttm(
         row["cobertura_da_ok"] = (
             1 if (full_present and da_ttm is not None and rev_ttm is not None) else 0
         )
+        row["cobertura_p4_4_ok"] = 1 if (full_present and row["P4_4"] is not None) else 0
+        row["cobertura_dio_ok"] = 0
         row["n_emissores"] = n_emissores
+
+        by_period[str(periodo)] = row
+        ordered_periods.append(str(periodo))
+
+    out_rows: list[dict[str, Any]] = []
+    for periodo in ordered_periods:
+        row = by_period[periodo]
+        prev_row = by_period.get(shift_quarter(periodo, -4))
+        rev_now = row["Revenue_TTM"]
+        rev_prev = prev_row["Revenue_TTM"] if prev_row else None
+        row["Revenue_TTM_YoY"] = (
+            round((rev_now / rev_prev) - 1.0, 6)
+            if (rev_now is not None and rev_prev is not None and rev_prev > 0)
+            else None
+        )
+        gp_now = row["GrossProfit_TTM"]
+        gp_prev = prev_row["GrossProfit_TTM"] if prev_row else None
+        row["GrossProfit_TTM_YoY"] = (
+            round((gp_now / gp_prev) - 1.0, 6)
+            if (gp_now is not None and gp_prev is not None and gp_prev > 0)
+            else None
+        )
         out_rows.append(row)
 
     df = pd.DataFrame.from_records(out_rows, columns=issuer_ttm_df.columns)
@@ -1166,15 +1623,21 @@ def compute_big4_consolidated_ttm(
     return df
 
 
-def load_hyperscaler_ttm_from_db(
+def load_chain_ttm_from_db(
     conn: sqlite3.Connection,
     *,
-    tickers: Sequence[str] = HYPERSCALER_TICKERS,
+    tickers: Sequence[str] | None = None,
     min_periodo: str | None = "2021Q1",
-    include_big4: bool = True,
 ) -> pd.DataFrame:
-    """Lê ``vw_fatos_edgar_atuais`` (SQLite local apenas) e retorna TTM dos hyperscalers + Big4."""
-    norm_tickers = [t.strip().upper() for t in tickers]
+    """Lê ``vw_fatos_edgar_atuais`` para qualquer conjunto de emissores EDGAR e retorna TTM + DIO + YoY."""
+    if tickers is None:
+        rows_cfg = conn.execute(
+            "SELECT ticker FROM cfg_ativos WHERE ativo = 1 AND cobertura_edgar = 1 ORDER BY ticker ASC"
+        ).fetchall()
+        norm_tickers = [str(r["ticker"]).strip().upper() for r in rows_cfg]
+    else:
+        norm_tickers = [t.strip().upper() for t in tickers]
+
     if not norm_tickers:
         return pd.DataFrame()
 
@@ -1200,7 +1663,22 @@ def load_hyperscaler_ttm_from_db(
     ).fetchall()
 
     records = [dict(r) for r in rows]
-    issuer_df = compute_issuer_ttm_dataframe(records, min_periodo=min_periodo)
+    return compute_issuer_ttm_dataframe(records, min_periodo=min_periodo)
+
+
+def load_hyperscaler_ttm_from_db(
+    conn: sqlite3.Connection,
+    *,
+    tickers: Sequence[str] = HYPERSCALER_TICKERS,
+    min_periodo: str | None = "2021Q1",
+    include_big4: bool = True,
+) -> pd.DataFrame:
+    """Lê ``vw_fatos_edgar_atuais`` (SQLite local apenas) e retorna TTM dos hyperscalers + Big4."""
+    norm_tickers = [t.strip().upper() for t in tickers]
+    if not norm_tickers:
+        return pd.DataFrame()
+
+    issuer_df = load_chain_ttm_from_db(conn, tickers=norm_tickers, min_periodo=min_periodo)
     if not include_big4 or issuer_df.empty:
         return issuer_df
 
@@ -1210,27 +1688,7 @@ def load_hyperscaler_ttm_from_db(
     return pd.concat([big4_df, issuer_df], ignore_index=True)
 
 
-def persist_hyperscaler_kpis(
-    conn: sqlite3.Connection,
-    ttm_df: pd.DataFrame,
-    *,
-    run_id: int | None = None,
-    in_sample_cutoff: str = DEFAULT_IN_SAMPLE_CUTOFF,
-) -> tuple[int, int]:
-    """Persiste KPIs TTM (P2.1, P4.1, P4.3 e FCF_MARGIN apenas exibição) em ``kpi_valores`` de forma idempotente."""
-    if ttm_df.empty:
-        return 0, 0
-
-    from terminal.db import transaction, utc_now_iso
-
-    kpi_specs = (
-        ("P2.1", "CAPEX_sobre_Receita", 0, "PENDENTE_CALIBRACAO"),
-        ("P4.1", "CAPEX_sobre_CFO", 0, "PENDENTE_CALIBRACAO"),
-        ("P4.3", "DA_sobre_Receita", 0, "PENDENTE_CALIBRACAO"),
-        ("FCF_MARGIN", "FCF_Margin_Exibicao", 1, "FIXO_CONTRATO"),
-    )
-
-    # Carrega o último valor já gravado para cada (kpi_id, entidade, periodo) para idempotência
+def _load_existing_kpi_map(conn: sqlite3.Connection) -> dict[tuple[str, str, str], tuple[float | None, int]]:
     existing_rows = conn.execute(
         """
         SELECT k.kpi_id, k.entidade, k.periodo, k.valor, k.cobertura_ok
@@ -1246,11 +1704,34 @@ def persist_hyperscaler_kpis(
         )
         """
     ).fetchall()
-    existing_map = {
+    return {
         (str(r["kpi_id"]), str(r["entidade"]), str(r["periodo"])): (r["valor"], int(r["cobertura_ok"]))
         for r in existing_rows
     }
 
+
+def persist_hyperscaler_kpis(
+    conn: sqlite3.Connection,
+    ttm_df: pd.DataFrame,
+    *,
+    run_id: int | None = None,
+    in_sample_cutoff: str = DEFAULT_IN_SAMPLE_CUTOFF,
+) -> tuple[int, int]:
+    """Persiste KPIs TTM (P2.1, P4.1, P4.3, P4.4 e FCF_MARGIN apenas exibição) em ``kpi_valores``."""
+    if ttm_df.empty:
+        return 0, 0
+
+    from terminal.db import transaction, utc_now_iso
+
+    kpi_specs = (
+        ("P2.1", "CAPEX_sobre_Receita", 0, "PENDENTE_CALIBRACAO", "cobertura_ok"),
+        ("P4.1", "CAPEX_sobre_CFO", 0, "PENDENTE_CALIBRACAO", "cobertura_ok"),
+        ("P4.3", "DA_sobre_Receita", 0, "PENDENTE_CALIBRACAO", "cobertura_da_ok"),
+        ("P4.4", "P4_4", 0, "PENDENTE_CALIBRACAO", "cobertura_p4_4_ok"),
+        ("FCF_MARGIN", "FCF_Margin_Exibicao", 1, "FIXO_CONTRATO", "cobertura_ok"),
+    )
+
+    existing_map = _load_existing_kpi_map(conn)
     now = utc_now_iso()
     inserted = 0
     ignored = 0
@@ -1263,12 +1744,12 @@ def persist_hyperscaler_kpis(
             in_sample = _is_in_sample(filed_at, in_sample_cutoff)
             cobertura_ok = int(row.cobertura_ok)
 
-            for kpi_id, col_name, apenas_exibicao, status_cal in kpi_specs:
+            for kpi_id, col_name, apenas_exibicao, status_cal, cov_col in kpi_specs:
                 val = getattr(row, col_name, None)
                 if val is None or (isinstance(val, float) and math.isnan(val)):
                     continue
                 val_float = float(val)
-                kpi_cov = int(getattr(row, "cobertura_da_ok", cobertura_ok)) if kpi_id == "P4.3" else cobertura_ok
+                kpi_cov = int(getattr(row, cov_col, cobertura_ok))
                 prev = existing_map.get((kpi_id, entidade, periodo))
                 if (
                     prev is not None
@@ -1279,12 +1760,18 @@ def persist_hyperscaler_kpis(
                     ignored += 1
                     continue
 
-                meta = {
+                meta: dict[str, Any] = {
                     "filed_at": filed_at,
                     "tem_derivado_ttm": bool(row.tem_derivado_ttm),
                     "n_emissores": int(row.n_emissores),
                     "apenas_exibicao": bool(apenas_exibicao),
                 }
+                if kpi_id == "P4.4":
+                    meta["divida_emissao_ttm"] = getattr(row, "Divida_emissao_TTM", None)
+                    meta["divida_pagamento_ttm"] = getattr(row, "Divida_pagamento_TTM", None)
+                    meta["divida_liquida_ttm"] = getattr(row, "Divida_liquida_emissao_TTM", None)
+                    meta["capex_total_ttm"] = getattr(row, "CAPEX_total_TTM", None)
+
                 conn.execute(
                     """
                     INSERT OR IGNORE INTO kpi_valores (
@@ -1307,6 +1794,92 @@ def persist_hyperscaler_kpis(
                         now,
                     ),
                 )
+                existing_map[(kpi_id, entidade, periodo)] = (val_float, kpi_cov)
+                inserted += 1
+
+    return inserted, ignored
+
+
+def persist_chain_kpis(
+    conn: sqlite3.Connection,
+    chain_ttm_df: pd.DataFrame,
+    *,
+    run_id: int | None = None,
+    in_sample_cutoff: str = DEFAULT_IN_SAMPLE_CUTOFF,
+) -> tuple[int, int]:
+    """Persiste KPIs da cadeia EDGAR (P2.4 DIO_TTM/YoY e bases Revenue_TTM/YoY, GrossProfit_TTM)."""
+    if chain_ttm_df.empty:
+        return 0, 0
+
+    from terminal.db import transaction, utc_now_iso
+
+    existing_map = _load_existing_kpi_map(conn)
+    now = utc_now_iso()
+    inserted = 0
+    ignored = 0
+
+    semis_set = set(SEMIS_DIO_TICKERS)
+    with transaction(conn):
+        for row in chain_ttm_df.itertuples(index=False):
+            entidade = str(row.entidade).upper()
+            periodo = str(row.periodo)
+            filed_at = getattr(row, "filed_at", None)
+            in_sample = _is_in_sample(filed_at, in_sample_cutoff)
+
+            specs_for_row: list[tuple[str, str, int, dict[str, Any]]] = [
+                ("REVENUE_TTM", "Revenue_TTM", 1, {"filed_at": filed_at}),
+                ("REVENUE_TTM_YOY", "Revenue_TTM_YoY", 1, {"filed_at": filed_at}),
+                ("GROSS_PROFIT_TTM", "GrossProfit_TTM", 1, {"filed_at": filed_at}),
+            ]
+            if entidade in semis_set:
+                dio_yoy = getattr(row, "DIO_TTM_YoY", None)
+                dio_yoy_dias = getattr(row, "DIO_TTM_YoY_dias", None)
+                dio_meta = {
+                    "filed_at": filed_at,
+                    "inventory": getattr(row, "Inventory", None),
+                    "cogs_ttm": getattr(row, "COGS_TTM", None),
+                    "dio_ttm_yoy": None if (dio_yoy is None or (isinstance(dio_yoy, float) and math.isnan(dio_yoy))) else float(dio_yoy),
+                    "dio_ttm_yoy_dias": None if (dio_yoy_dias is None or (isinstance(dio_yoy_dias, float) and math.isnan(dio_yoy_dias))) else float(dio_yoy_dias),
+                }
+                specs_for_row.append(("P2.4", "DIO_TTM", int(getattr(row, "cobertura_dio_ok", 0)), dio_meta))
+                specs_for_row.append(("P2.4_YOY", "DIO_TTM_YoY", int(getattr(row, "cobertura_dio_ok", 0)), dio_meta))
+
+            for kpi_id, col_name, kpi_cov, meta in specs_for_row:
+                val = getattr(row, col_name, None)
+                if val is None or (isinstance(val, float) and math.isnan(val)):
+                    continue
+                val_float = float(val)
+                prev = existing_map.get((kpi_id, entidade, periodo))
+                if (
+                    prev is not None
+                    and prev[0] is not None
+                    and abs(float(prev[0]) - val_float) <= 1e-6
+                    and prev[1] == kpi_cov
+                ):
+                    ignored += 1
+                    continue
+
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO kpi_valores (
+                        kpi_id, entidade, periodo, valor, valor_is_na, motivo_na,
+                        classe_dado, cobertura_ok, n_observacoes, status_calibracao,
+                        in_sample, apenas_exibicao, metadados_json, run_id, calculado_em
+                    ) VALUES (?, ?, ?, ?, 0, NULL, 'B', ?, 4, 'PENDENTE_CALIBRACAO', ?, 0, ?, ?, ?)
+                    """,
+                    (
+                        kpi_id,
+                        entidade,
+                        periodo,
+                        val_float,
+                        kpi_cov,
+                        in_sample,
+                        json.dumps(meta, sort_keys=True, ensure_ascii=False),
+                        run_id,
+                        now,
+                    ),
+                )
+                existing_map[(kpi_id, entidade, periodo)] = (val_float, kpi_cov)
                 inserted += 1
 
     return inserted, ignored

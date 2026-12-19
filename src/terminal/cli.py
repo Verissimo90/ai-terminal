@@ -16,12 +16,22 @@ import json
 from pathlib import Path
 from typing import Any, Sequence
 
-from terminal.db import init_db
+from terminal.db import DEFAULT_MANUAL_INPUTS_PATH, init_db
 from terminal.ingest.edgar import (
     DEFAULT_EDGAR_CACHE_DIR,
+    ingest_all_edgar_issuers,
     ingest_hyperscalers_edgar,
+    summarize_edgar_coverage,
     summarize_hyperscalers_edgar,
+    summarize_semis_dio,
 )
+from terminal.ingest.fred import (
+    DEFAULT_FRED_CACHE_DIR,
+    DEFAULT_FRED_START_DATE,
+    ingest_fred_data,
+    summarize_fred_series,
+)
+from terminal.ingest.manual import ingest_manual_inputs
 from terminal.ingest.prices import (
     DEFAULT_HISTORY_MONTHS,
     DEFAULT_LIVE_DB_PATH,
@@ -108,10 +118,76 @@ def run_update_mvp1(
         conn.close()
 
 
+def run_update_mvp2_data(
+    *,
+    db_path: Path | str = DEFAULT_LIVE_DB_PATH,
+    fred_start_date: str = DEFAULT_FRED_START_DATE,
+    fred_cache_dir: Path | str = DEFAULT_FRED_CACHE_DIR,
+    fred_api_key: str | None = None,
+    force_refresh_fred: bool = False,
+    skip_fred: bool = False,
+    edgar_cache_dir: Path | str = DEFAULT_EDGAR_CACHE_DIR,
+    force_refresh_edgar: bool = False,
+    skip_edgar: bool = False,
+    edgar_tickers: Sequence[str] | None = None,
+    user_agent: str | None = None,
+    manual_inputs_path: Path | str = DEFAULT_MANUAL_INPUTS_PATH,
+    skip_manual: bool = False,
+    tipo_execucao: str = "CLI",
+) -> dict[str, Any]:
+    """Executa o pipeline completo do Bloco 3A (FRED + SEC EDGAR da cadeia + manual_inputs.yaml)."""
+    conn = init_db(db_path=db_path, sync_configs=True)
+    report: dict[str, Any] = {
+        "db_path": str(db_path),
+        "fred": None,
+        "fred_resumo": [],
+        "edgar_cadeia": None,
+        "edgar_cobertura": [],
+        "semis_dio": [],
+        "big4_resumo": [],
+        "manual_inputs": None,
+    }
+    try:
+        if not skip_fred:
+            report["fred"] = ingest_fred_data(
+                conn,
+                start_date=fred_start_date,
+                cache_dir=fred_cache_dir,
+                api_key=fred_api_key,
+                force_refresh=force_refresh_fred,
+                tipo_execucao=tipo_execucao,
+            )
+            report["fred_resumo"] = summarize_fred_series(conn)
+
+        if not skip_edgar:
+            report["edgar_cadeia"] = ingest_all_edgar_issuers(
+                conn,
+                tickers=edgar_tickers,
+                cache_dir=edgar_cache_dir,
+                user_agent=user_agent,
+                force_refresh=force_refresh_edgar,
+                tipo_execucao=tipo_execucao,
+            )
+            report["edgar_cobertura"] = summarize_edgar_coverage(conn)
+            report["semis_dio"] = summarize_semis_dio(conn)
+            report["big4_resumo"] = summarize_hyperscalers_edgar(conn)
+
+        if not skip_manual:
+            report["manual_inputs"] = ingest_manual_inputs(
+                conn,
+                manual_inputs_path=manual_inputs_path,
+                tipo_execucao=tipo_execucao,
+            )
+
+        return report
+    finally:
+        conn.close()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m terminal.cli",
-        description="CLI de atualização e auditoria do AI Terminal (MVP 1).",
+        description="CLI de atualização e auditoria do AI Terminal (MVP 1 + MVP 2 Bloco 3A).",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -132,6 +208,38 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_mvp1.add_argument("--user-agent", type=str, default=None, help="Header User-Agent para SEC EDGAR.")
 
+    p_mvp2 = subparsers.add_parser(
+        "update-mvp2-data",
+        help="Bloco 3A: ingestão FRED (FX + PPI), SEC EDGAR da cadeia completa (10-K) e manual_inputs.yaml.",
+    )
+    p_mvp2.add_argument("--db", type=Path, default=DEFAULT_LIVE_DB_PATH, help="Caminho da base SQLite.")
+    p_mvp2.add_argument(
+        "--fred-start-date",
+        type=str,
+        default=DEFAULT_FRED_START_DATE,
+        help="Data inicial das séries FRED (YYYY-MM-DD).",
+    )
+    p_mvp2.add_argument("--skip-fred", action="store_true", help="Pula ingestão FRED.")
+    p_mvp2.add_argument(
+        "--force-refresh-fred",
+        action="store_true",
+        help="Força download no FRED ignorando cache local.",
+    )
+    p_mvp2.add_argument("--skip-edgar", action="store_true", help="Pula ingestão SEC EDGAR da cadeia.")
+    p_mvp2.add_argument(
+        "--force-refresh-edgar",
+        action="store_true",
+        help="Força download na SEC EDGAR ignorando cache local.",
+    )
+    p_mvp2.add_argument("--user-agent", type=str, default=None, help="Header User-Agent para SEC EDGAR.")
+    p_mvp2.add_argument(
+        "--manual-inputs",
+        type=Path,
+        default=DEFAULT_MANUAL_INPUTS_PATH,
+        help="Caminho do arquivo manual_inputs.yaml.",
+    )
+    p_mvp2.add_argument("--skip-manual", action="store_true", help="Pula sincronização de manual_inputs.yaml.")
+
     return parser
 
 
@@ -149,6 +257,19 @@ def main(argv: Sequence[str] | None = None) -> None:
             skip_edgar=args.skip_edgar,
             force_refresh_edgar=args.force_refresh_edgar,
             user_agent=args.user_agent,
+        )
+        print(json.dumps(report, indent=2, ensure_ascii=False, default=str))
+    elif args.command == "update-mvp2-data":
+        report = run_update_mvp2_data(
+            db_path=args.db,
+            fred_start_date=args.fred_start_date,
+            force_refresh_fred=args.force_refresh_fred,
+            skip_fred=args.skip_fred,
+            force_refresh_edgar=args.force_refresh_edgar,
+            skip_edgar=args.skip_edgar,
+            user_agent=args.user_agent,
+            manual_inputs_path=args.manual_inputs,
+            skip_manual=args.skip_manual,
         )
         print(json.dumps(report, indent=2, ensure_ascii=False, default=str))
 

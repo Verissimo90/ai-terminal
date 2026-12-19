@@ -174,6 +174,53 @@ def map_end_date_to_calendar_quarter(
     )
 
 
+# Perfis conhecidos de emissores com ano fiscal deslocado no universo EDGAR (v1.1)
+# Mapeia ticker -> (mes_fim_ano_fiscal_esperado, trimestre_calendario_do_q4_fiscal, nota)
+SHIFTED_FISCAL_YEAR_PROFILES: dict[str, tuple[tuple[int, ...], int, str]] = {
+    "NVDA": ((1,), 4, "FY termina no último domingo de janeiro (~Jan 26-31) -> Q4 fiscal = YYYY-1 Q4"),
+    "CRM": ((1,), 4, "FY termina em 31 de janeiro -> Q4 fiscal = YYYY-1 Q4"),
+    "SNOW": ((1,), 4, "FY termina em 31 de janeiro -> Q4 fiscal = YYYY-1 Q4"),
+    "CRWD": ((1,), 4, "FY termina em 31 de janeiro -> Q4 fiscal = YYYY-1 Q4"),
+    "ORCL": ((5,), 2, "FY termina em 31 de maio -> Q4 fiscal = YYYY Q2"),
+    "MSFT": ((6,), 2, "FY termina em 30 de junho -> Q4 fiscal = YYYY Q2"),
+    "PANW": ((7,), 2, "FY termina em 31 de julho -> Q4 fiscal = YYYY Q2"),
+    "MU": ((8, 9), 3, "FY 52/53 semanas termina na quinta-feira mais próxima de 31 de agosto -> Q4 fiscal = YYYY Q3"),
+    "AVGO": ((10, 11), 3, "FY 52/53 semanas termina no domingo mais próximo de 31 de outubro -> Q4 fiscal = YYYY Q3"),
+}
+
+
+def detect_quarter_sequence_gaps(periodos: list[str] | tuple[str, ...]) -> list[str]:
+    """Identifica trimestres calendário ausentes entre o primeiro e o último período (nunca interpola)."""
+    if len(periodos) < 2:
+        return []
+    parsed = sorted({parse_quarter_str(p) for p in periodos}, key=lambda pair: quarter_to_index(pair[0], pair[1]))
+    first_idx = quarter_to_index(*parsed[0])
+    last_idx = quarter_to_index(*parsed[-1])
+    present = {quarter_to_index(y, q) for y, q in parsed}
+    return [format_quarter(*index_to_quarter(idx)) for idx in range(first_idx, last_idx + 1) if idx not in present]
+
+
+def validate_shifted_fiscal_end(
+    ticker: str,
+    end_date: date | str,
+    *,
+    is_fiscal_year_end: bool = False,
+    max_desvio_dias: int = DEFAULT_MAX_DESVIO_DIAS,
+) -> CalendarQuarter:
+    """Calendariza ``end_date`` garantindo ``desvio_dias <= max_desvio_dias`` e valida perfil deslocado."""
+    cq = map_end_date_to_calendar_quarter(end_date, max_desvio_dias=max_desvio_dias)
+    t = ticker.strip().upper()
+    if is_fiscal_year_end and t in SHIFTED_FISCAL_YEAR_PROFILES:
+        expected_months, expected_q4_cal, _nota = SHIFTED_FISCAL_YEAR_PROFILES[t]
+        dt = parse_iso_date(end_date)
+        if dt.month not in expected_months or cq.trimestre != expected_q4_cal:
+            raise CalendarizationError(
+                f"Fim de ano fiscal inesperado para {t}: {dt.isoformat()} mapeou para {cq.periodo} "
+                f"(esperado mês em {expected_months} -> Q{expected_q4_cal} calendário)."
+            )
+    return cq
+
+
 def classify_period_duration(start_date: date | str, end_date: date | str) -> str | None:
     """Classifica um período de fluxo EDGAR por duração em dias calendário inclusivos.
 
