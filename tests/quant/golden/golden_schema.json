@@ -1,0 +1,97 @@
+{
+  "n_tables": 23,
+  "n_views": 3,
+  "sqlite_sequence": [
+    {
+      "name": "cfg_xbrl_tags",
+      "seq": 1257
+    },
+    {
+      "name": "falseabilidade_estado",
+      "seq": 10
+    },
+    {
+      "name": "fatos_edgar",
+      "seq": 41148
+    },
+    {
+      "name": "fx_series",
+      "seq": 8680
+    },
+    {
+      "name": "ingestao_runs",
+      "seq": 24
+    },
+    {
+      "name": "inputs_manuais",
+      "seq": 444
+    },
+    {
+      "name": "kpi_valores",
+      "seq": 3433
+    },
+    {
+      "name": "macro_series",
+      "seq": 166
+    },
+    {
+      "name": "pilares_semaforo",
+      "seq": 9
+    },
+    {
+      "name": "precos_diarios",
+      "seq": 28774
+    },
+    {
+      "name": "qualidade_dados_log",
+      "seq": 174
+    },
+    {
+      "name": "sinais_compostos_estado",
+      "seq": 13
+    }
+  ],
+  "sqlite_sequence_sha256": "36b35a1bb07cdd373bbb9ca2d7998ad1ae11030f9db9950d3435afb3b2becef7",
+  "tables": [
+    "cestas_indice_diario",
+    "cfg_ativos",
+    "cfg_benchmarks",
+    "cfg_cestas",
+    "cfg_fx",
+    "cfg_limiares",
+    "cfg_xbrl_tags",
+    "falseabilidade_estado",
+    "fatos_edgar",
+    "flags_circularidade",
+    "fx_series",
+    "ingestao_runs",
+    "inputs_manuais",
+    "kpi_valores",
+    "macro_series",
+    "pilares_semaforo",
+    "precos_diarios",
+    "precos_validacao_cruzada",
+    "qualidade_dados_log",
+    "schema_migrations",
+    "sinais_compostos_estado",
+    "sqlite_sequence",
+    "vida_util_servidores"
+  ],
+  "triggers": [
+    "trg_fatos_edgar_no_delete",
+    "trg_fatos_edgar_no_update",
+    "trg_fx_series_no_delete",
+    "trg_fx_series_no_update",
+    "trg_inputs_manuais_no_delete",
+    "trg_inputs_manuais_no_update",
+    "trg_macro_series_no_delete",
+    "trg_macro_series_no_update",
+    "trg_precos_diarios_no_delete",
+    "trg_precos_diarios_no_update"
+  ],
+  "views": [
+    "vw_fatos_edgar_atuais",
+    "vw_fx_atuais",
+    "vw_precos_diarios_atuais"
+  ]
+}

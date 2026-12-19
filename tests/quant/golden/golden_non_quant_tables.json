@@ -1,0 +1,96 @@
+{
+  "tables": {
+    "cestas_indice_diario": {
+      "n_rows": 4116,
+      "sha256": "12f7c57f0f782dd83f418e6f718edf540f99fecef0237a2f437dd1e82f5f32f1"
+    },
+    "cfg_ativos": {
+      "n_rows": 40,
+      "sha256": "8eaf8e7dd1a7e7e82566ae80e5e1bbc8dbaf4cd51a03b7ddabde051bff21b7d5"
+    },
+    "cfg_benchmarks": {
+      "n_rows": 2,
+      "sha256": "4113e69a5a081a70369ee3fe03cf2d677a6c2af4f392ffc6c59510cd050c5ab3"
+    },
+    "cfg_cestas": {
+      "n_rows": 12,
+      "sha256": "4d0315c4ce0339cb1d68cf8a6f9c8b73128a14872c2e87320d14c0dcf905b2f6"
+    },
+    "cfg_fx": {
+      "n_rows": 2,
+      "sha256": "8a0e6d842fa101e9565bd484938ddac0d1baa27233fcda6b3a50cd0524a23aa8"
+    },
+    "cfg_limiares": {
+      "n_rows": 36,
+      "sha256": "84932e169ebb20235cfbd4ae0d353f39112e81290c6bc06d905c6003ee48cc1b"
+    },
+    "cfg_xbrl_tags": {
+      "n_rows": 95,
+      "sha256": "08014b65c5702fd77f6a55a9cdec03c35e3ac056e29004b030e3817bb00f41ff"
+    },
+    "falseabilidade_estado": {
+      "n_rows": 10,
+      "sha256": "f0ca27389eb2b2d0007dd89d66683fc19d253ef8dbc5b03dcd9ede4437a24d0b"
+    },
+    "fatos_edgar": {
+      "n_rows": 9581,
+      "sha256": "6a2ea47379096544a2b33724b780fc11b15e9f344e4baf90bfdd99b87eb0ecba"
+    },
+    "flags_circularidade": {
+      "n_rows": 0,
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    },
+    "fx_series": {
+      "n_rows": 3472,
+      "sha256": "cc3878542d305ec8b816c576bbd3e1c6c0adcd27dc00332fd56f129183d20ada"
+    },
+    "ingestao_runs": {
+      "n_rows": 24,
+      "sha256": "e313b4da4b634cf849f59ca0ad214547e135952a6cbbc71e1e05c14223ed60e6"
+    },
+    "inputs_manuais": {
+      "n_rows": 111,
+      "sha256": "328f1dab48436558f3c46f3a2ad787714429f02223789adc94e940faca1fc495"
+    },
+    "kpi_valores": {
+      "n_rows": 3433,
+      "sha256": "6b3b32e5d7f6e18f1dc7d179da165c6ef76151d3c0e86c63e4501feb1f5aa02f"
+    },
+    "macro_series": {
+      "n_rows": 83,
+      "sha256": "13c96aed645ef57a86dd1793ba4252346a86e198b8a85fcaf59162b2f998d98a"
+    },
+    "pilares_semaforo": {
+      "n_rows": 6,
+      "sha256": "b8109682edd007b710e4323a4df5d9abf4a223298049494465f1576d1987532e"
+    },
+    "precos_diarios": {
+      "n_rows": 16534,
+      "sha256": "84c6d9f074ea6b35a165dce8f7b0e9a4c1f47088e01b644012d9f18873f59b86"
+    },
+    "precos_validacao_cruzada": {
+      "n_rows": 0,
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    },
+    "qualidade_dados_log": {
+      "n_rows": 174,
+      "sha256": "4a30a37c32a9691498c9dc847fc4e62bd272c890b22f50bf054337ff9f01e05b"
+    },
+    "schema_migrations": {
+      "n_rows": 3,
+      "sha256": "074f9f2d6a03ed069f9216ceae15b73aad4c727a3b0d07605f65bb24620a38fa"
+    },
+    "sinais_compostos_estado": {
+      "n_rows": 13,
+      "sha256": "3d238bac3d67cc5676b956073b0557c93e452e1b379d8ac0a12c94baa72710cf"
+    },
+    "sqlite_sequence": {
+      "n_rows": 12,
+      "sha256": "36b35a1bb07cdd373bbb9ca2d7998ad1ae11030f9db9950d3435afb3b2becef7"
+    },
+    "vida_util_servidores": {
+      "n_rows": 0,
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    }
+  }
+}

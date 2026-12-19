@@ -13,11 +13,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 from typing import Any, Sequence
 
 from terminal.db import DEFAULT_MANUAL_INPUTS_PATH, init_db
 from terminal.engine import evaluate_mvp2_engine
+from terminal.quant.cli_quant import dispatch_quant_command, register_quant_subparsers
 from terminal.ingest.edgar import (
     DEFAULT_EDGAR_CACHE_DIR,
     ingest_all_edgar_issuers,
@@ -384,12 +386,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_full.add_argument("--data-ref", type=str, default=None, help="Data de corte Point-in-Time YYYY-MM-DD.")
     p_full.add_argument("--periodo", type=str, default=None, help="Trimestre de referência YYYYQn.")
 
+    register_quant_subparsers(subparsers)
+
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.command == "quant":
+        exit_code = dispatch_quant_command(args)
+        if exit_code != 0:
+            sys.exit(exit_code)
+        return
 
     if args.command == "update-mvp1":
         report = run_update_mvp1(

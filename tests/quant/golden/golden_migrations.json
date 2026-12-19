@@ -1,0 +1,19 @@
+{
+  "migrations": {
+    "001_core.sql": {
+      "sha256_bytes": "b83b4575be47ced9399de03895f008cbf28f182167fdee025880b0ebf490dd0a",
+      "sha256_text": "b83b4575be47ced9399de03895f008cbf28f182167fdee025880b0ebf490dd0a",
+      "size_bytes": 22228
+    },
+    "002_mvp2_fx_audit.sql": {
+      "sha256_bytes": "6b93638f72c5fd404d072bf25e20bb30d02d7115996d76aa84c61a3c867b2e15",
+      "sha256_text": "6b93638f72c5fd404d072bf25e20bb30d02d7115996d76aa84c61a3c867b2e15",
+      "size_bytes": 966
+    },
+    "003_mvp2_engine.sql": {
+      "sha256_bytes": "5782993489842d52b157b4b964c70c8b7b9956e7e4482134e364362d4f1cd20e",
+      "sha256_text": "5782993489842d52b157b4b964c70c8b7b9956e7e4482134e364362d4f1cd20e",
+      "size_bytes": 6105
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "anchor_date": "2026-12-19",
+  "falseabilidade_estado": {
+    "n_rows": 10,
+    "sha256": "f0ca27389eb2b2d0007dd89d66683fc19d253ef8dbc5b03dcd9ede4437a24d0b"
+  },
+  "pilares_semaforo": {
+    "n_rows": 6,
+    "sha256": "b8109682edd007b710e4323a4df5d9abf4a223298049494465f1576d1987532e"
+  },
+  "sinais_compostos_estado": {
+    "n_rows": 13,
+    "sha256": "3d238bac3d67cc5676b956073b0557c93e452e1b379d8ac0a12c94baa72710cf"
+  }
+}
