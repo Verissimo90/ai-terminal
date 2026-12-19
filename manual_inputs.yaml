@@ -1,120 +1,1068 @@
 # Entradas manuais e semimanuais do AI Terminal (Contrato v1.1)
-# Cada lista começa vazia até a coleta/validação auditada no MVP 1/MVP 2.
-# Ao adicionar registos, mantenha fonte e data_publicacao para rastreabilidade append-only.
-# Entradas anteriores à tag git `thesis-v1` devem ser marcadas com `in_sample: true`.
+# Todos os registros abaixo foram extraídos exclusivamente de fontes primárias (SEC EDGAR 10-Q/10-K/6-K)
+# com data_publicacao real (filed_at) e fonte_url exata do filing, sem estimativas ou interpolações.
+# Entradas anteriores à tag git `thesis-v1` (2026-12-18) marcadas com `in_sample: true`.
+#
+# Notas metodológicas auditadas:
+# - receita_nuvem_trimestral (2022Q1-2026Q3):
+#     * AMZN: segmento AWS (Net sales, Classe B, is_proxy: false). Q4 derivado via FY - 9M do 10-K.
+#     * MSFT: Microsoft Cloud (proxy Classe C, is_proxy: true; 100% consistente após reorgs de ago/2024 e set/2026).
+#     * GOOGL: segmento Google Cloud (proxy Classe C, is_proxy: true; inclui Workspace). Q4 derivado via FY - 9M do 10-K.
+# - rpo_backlog_trimestral (AMZN, 2022Q1-2026Q3):
+#     * RPO de contratos > 1 ano (primariamente AWS, Note 1 Unearned Revenue). Ausente do endpoint companyfacts
+#       após 2020Q2 devido ao eixo dimensional StartDateAxis; preenchido diretamente dos 10-Q/10-K oficiais.
+# - tsmc_receita_mensal (TSM, 2024-01 a 2026-11, em TWD exato):
+#     * Receita líquida consolidada mensal da seção regulatória (NT$ mil * 1.000) dos Form 6-K oficiais da TSMC na SEC.
 
-versao: "1.1"
-
-# Receita de nuvem trimestral (P3.1 / P4.2)
-# MSFT e GOOGL devem ter is_proxy: true e classe_dado: "C"; AMZN (AWS) classe_dado: "B".
-# Exemplo:
-# - ticker: AMZN
-#   periodo: "2025Q4"
-#   valor_usd: 28786000000
-#   classe_dado: "B"
-#   is_proxy: false
-#   in_sample: true
-#   fonte: "AMZN 10-K FY2025"
-#   data_publicacao: "2026-02-06"
-#   observacao: "Segmento AWS"
-receita_nuvem_trimestral: []
-
-# RPO / backlog / cRPO divulgados em releases fora do XBRL (P3.1, P3.4, F2, F4)
-# Entidades típicas: MSFT, AMZN, GOOGL, ORCL (F2); NOW, CRM (P3.4/F4).
-# Exemplo:
-# - ticker: ORCL
-#   metrica: "RPO_TOTAL"   # ou "CRPO"
-#   periodo: "2025Q4"
-#   valor_usd: 130000000000
-#   classe_dado: "A"
-#   in_sample: true
-#   fonte: "ORCL Earnings Release"
-#   data_publicacao: "2026-03-10"
-#   observacao: "Remaining Performance Obligations"
-rpo_backlog_trimestral: []
-
-# Emissores estrangeiros (TSM, ASML, ASX): entrada manual trimestral em moeda de reporte
-# Inclui GrossProfit (usado no Share_jusante do Sinal 4), além de receita, capex e cfo.
-# Conversão para USD usa cfg_fx (TWD -> DIVIDIR por DEXTAUS; EUR -> MULTIPLICAR por DEXUSEU).
-# Exemplo (TSM / ASX em TWD; ASML em EUR):
-# - ticker: TSM
-#   periodo: "2025Q4"
-#   moeda: "TWD"
-#   receita: 868460000000
-#   capex: 362000000000
-#   cfo: 520000000000
-#   GrossProfit: 512000000000
-#   classe_dado: "A"
-#   in_sample: true
-#   fonte: "TSMC Q4 Earnings Release"
-#   data_publicacao: "2026-01-16"
+versao: '1.1'
+receita_nuvem_trimestral:
+- ticker: AMZN
+  periodo: 2022Q1
+  valor_usd: 18441000000
+  classe_dado: B
+  is_proxy: false
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-22-000013)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872422000013/R50.htm
+  data_publicacao: '2022-04-29'
+  observacao: 'Segmento AWS (Net sales: US$ 18.441 mi)'
+- ticker: AMZN
+  periodo: 2022Q2
+  valor_usd: 19739000000
+  classe_dado: B
+  is_proxy: false
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-22-000019)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872422000019/R52.htm
+  data_publicacao: '2022-07-29'
+  observacao: 'Segmento AWS (Net sales: US$ 19.739 mi; 6M=38.180 mi)'
+- ticker: AMZN
+  periodo: 2022Q3
+  valor_usd: 20538000000
+  classe_dado: B
+  is_proxy: false
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-22-000023)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872422000023/R52.htm
+  data_publicacao: '2022-10-28'
+  observacao: 'Segmento AWS (Net sales: US$ 20.538 mi; 9M=58.718 mi)'
+- ticker: AMZN
+  periodo: 2022Q4
+  valor_usd: 21378000000
+  classe_dado: B
+  is_proxy: false
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-K (0001018724-23-000004)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872423000004/R83.htm
+  data_publicacao: '2023-02-03'
+  observacao: Segmento AWS Q4 derivado (FY2022 80.096 - 9M 58.718 = US$ 21.378 mi)
+- ticker: AMZN
+  periodo: 2023Q1
+  valor_usd: 21354000000
+  classe_dado: B
+  is_proxy: false
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-23-000008)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872423000008/R52.htm
+  data_publicacao: '2023-04-28'
+  observacao: 'Segmento AWS (Net sales: US$ 21.354 mi)'
+- ticker: AMZN
+  periodo: 2023Q2
+  valor_usd: 22140000000
+  classe_dado: B
+  is_proxy: false
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-23-000012)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872423000012/R53.htm
+  data_publicacao: '2023-08-04'
+  observacao: 'Segmento AWS (Net sales: US$ 22.140 mi; 6M=43.494 mi)'
+- ticker: AMZN
+  periodo: 2023Q3
+  valor_usd: 23059000000
+  classe_dado: B
+  is_proxy: false
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-23-000018)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872423000018/R50.htm
+  data_publicacao: '2023-10-27'
+  observacao: 'Segmento AWS (Net sales: US$ 23.059 mi; 9M=66.553 mi)'
+- ticker: AMZN
+  periodo: 2023Q4
+  valor_usd: 24204000000
+  classe_dado: B
+  is_proxy: false
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-K (0001018724-24-000008)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872424000008/R84.htm
+  data_publicacao: '2024-02-02'
+  observacao: Segmento AWS Q4 derivado (FY2023 90.757 - 9M 66.553 = US$ 24.204 mi)
+- ticker: AMZN
+  periodo: 2024Q1
+  valor_usd: 25037000000
+  classe_dado: B
+  is_proxy: false
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-24-000083)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872424000083/R53.htm
+  data_publicacao: '2024-05-01'
+  observacao: 'Segmento AWS (Net sales: US$ 25.037 mi)'
+- ticker: AMZN
+  periodo: 2024Q2
+  valor_usd: 26281000000
+  classe_dado: B
+  is_proxy: false
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-24-000130)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872424000130/R51.htm
+  data_publicacao: '2024-08-02'
+  observacao: 'Segmento AWS (Net sales: US$ 26.281 mi; 6M=51.318 mi)'
+- ticker: AMZN
+  periodo: 2024Q3
+  valor_usd: 27452000000
+  classe_dado: B
+  is_proxy: false
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-24-000161)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872424000161/R52.htm
+  data_publicacao: '2024-11-01'
+  observacao: 'Segmento AWS (Net sales: US$ 27.452 mi; 9M=78.770 mi)'
+- ticker: AMZN
+  periodo: 2024Q4
+  valor_usd: 28786000000
+  classe_dado: B
+  is_proxy: false
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-K (0001018724-25-000004)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872425000004/R85.htm
+  data_publicacao: '2025-02-07'
+  observacao: Segmento AWS Q4 derivado (FY2024 107.556 - 9M 78.770 = US$ 28.786 mi)
+- ticker: AMZN
+  periodo: 2025Q1
+  valor_usd: 29267000000
+  classe_dado: B
+  is_proxy: false
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-25-000036)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872425000036/R52.htm
+  data_publicacao: '2025-05-02'
+  observacao: 'Segmento AWS (Net sales: US$ 29.267 mi)'
+- ticker: AMZN
+  periodo: 2025Q2
+  valor_usd: 30873000000
+  classe_dado: B
+  is_proxy: false
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-25-000086)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872425000086/R51.htm
+  data_publicacao: '2025-08-01'
+  observacao: 'Segmento AWS (Net sales: US$ 30.873 mi; 6M=60.140 mi)'
+- ticker: AMZN
+  periodo: 2025Q3
+  valor_usd: 33006000000
+  classe_dado: B
+  is_proxy: false
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-25-000123)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872425000123/R51.htm
+  data_publicacao: '2025-10-31'
+  observacao: 'Segmento AWS (Net sales: US$ 33.006 mi; 9M=93.146 mi)'
+- ticker: AMZN
+  periodo: 2025Q4
+  valor_usd: 35579000000
+  classe_dado: B
+  is_proxy: false
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-K (0001018724-26-000004)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872426000004/R87.htm
+  data_publicacao: '2026-02-06'
+  observacao: Segmento AWS Q4 derivado (FY2025 128.725 - 9M 93.146 = US$ 35.579 mi)
+- ticker: AMZN
+  periodo: 2026Q1
+  valor_usd: 37587000000
+  classe_dado: B
+  is_proxy: false
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-26-000014)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872426000014/R54.htm
+  data_publicacao: '2026-04-30'
+  observacao: 'Segmento AWS (Net sales: US$ 37.587 mi)'
+- ticker: AMZN
+  periodo: 2026Q2
+  valor_usd: 42232000000
+  classe_dado: B
+  is_proxy: false
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-26-000026)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872426000026/R54.htm
+  data_publicacao: '2026-07-31'
+  observacao: 'Segmento AWS (Net sales: US$ 42.232 mi; 6M=79.819 mi)'
+- ticker: AMZN
+  periodo: 2026Q3
+  valor_usd: 45984000000
+  classe_dado: B
+  is_proxy: false
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-26-000040)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872426000040/R53.htm
+  data_publicacao: '2026-10-30'
+  observacao: 'Segmento AWS (Net sales: US$ 45.984 mi; 9M=125.803 mi)'
+- ticker: MSFT
+  periodo: 2022Q1
+  valor_usd: 23400000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR MSFT 10-Q (0001564590-22-015675)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/789019/000156459022015675/msft-20220331.htm
+  data_publicacao: '2022-04-26'
+  observacao: 'Microsoft Cloud proxy (Q3 FY22: US$ 23,4 bi; 9M=66,2 bi)'
+- ticker: MSFT
+  periodo: 2022Q2
+  valor_usd: 25000000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR MSFT 10-K (0001564590-22-026876)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/789019/000156459022026876/msft-20220630.htm
+  data_publicacao: '2022-07-28'
+  observacao: Microsoft Cloud proxy Q4 FY22 (FY22 91,2 - 9M 66,2 = US$ 25,0 bi; conf. 8-K 26/07/2022)
+- ticker: MSFT
+  periodo: 2022Q3
+  valor_usd: 25700000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR MSFT 10-Q (0001564590-22-035087)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/789019/000156459022035087/msft-20220930.htm
+  data_publicacao: '2022-10-25'
+  observacao: 'Microsoft Cloud proxy (Q1 FY23: US$ 25,7 bi)'
+- ticker: MSFT
+  periodo: 2022Q4
+  valor_usd: 27100000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR MSFT 10-Q (0001564590-23-000733)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/789019/000156459023000733/msft-20221231.htm
+  data_publicacao: '2023-01-24'
+  observacao: 'Microsoft Cloud proxy (Q2 FY23: US$ 27,1 bi; 6M=52,8 bi)'
+- ticker: MSFT
+  periodo: 2023Q1
+  valor_usd: 28500000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR MSFT 10-Q (0000950170-23-014423)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/789019/000095017023014423/msft-20230331.htm
+  data_publicacao: '2023-04-25'
+  observacao: 'Microsoft Cloud proxy (Q3 FY23: US$ 28,5 bi; 9M=81,3 bi)'
+- ticker: MSFT
+  periodo: 2023Q2
+  valor_usd: 30300000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR MSFT 10-K (0000950170-23-035122)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/789019/000095017023035122/msft-20230630.htm
+  data_publicacao: '2023-07-27'
+  observacao: Microsoft Cloud proxy Q4 FY23 derivado (FY23 111,6 - 9M 81,3 = US$ 30,3 bi)
+- ticker: MSFT
+  periodo: 2023Q3
+  valor_usd: 31900000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR MSFT 10-Q (0000950170-23-054855)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/789019/000095017023054855/msft-20230930.htm
+  data_publicacao: '2023-10-24'
+  observacao: 'Microsoft Cloud proxy (Q1 FY24: US$ 31,9 bi base recast FY25 10-Q; original 31,8 bi)'
+- ticker: MSFT
+  periodo: 2023Q4
+  valor_usd: 33700000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR MSFT 10-Q (0000950170-24-008814)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/789019/000095017024008814/msft-20231231.htm
+  data_publicacao: '2024-01-30'
+  observacao: 'Microsoft Cloud proxy (Q2 FY24: US$ 33,7 bi; 6M recast=65,6 bi)'
+- ticker: MSFT
+  periodo: 2024Q1
+  valor_usd: 35200000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR MSFT 10-Q (0000950170-24-048288)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/789019/000095017024048288/msft-20240331.htm
+  data_publicacao: '2024-04-25'
+  observacao: 'Microsoft Cloud proxy (Q3 FY24: US$ 35,2 bi base recast FY25 10-Q; 9M recast=100,8 bi)'
+- ticker: MSFT
+  periodo: 2024Q2
+  valor_usd: 36900000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR MSFT 10-K (0000950170-24-087843)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/789019/000095017024087843/msft-20240630.htm
+  data_publicacao: '2024-07-30'
+  observacao: Microsoft Cloud proxy Q4 FY24 derivado (FY24 recast 137,7 - 9M recast 100,8 = US$ 36,9 bi)
+- ticker: MSFT
+  periodo: 2024Q3
+  valor_usd: 38900000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR MSFT 10-Q (0000950170-24-118967)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/789019/000095017024118967/msft-20240930.htm
+  data_publicacao: '2024-10-30'
+  observacao: 'Microsoft Cloud proxy (Q1 FY25: US$ 38,9 bi)'
+- ticker: MSFT
+  periodo: 2024Q4
+  valor_usd: 40900000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR MSFT 10-Q (0000950170-25-010491)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/789019/000095017025010491/msft-20241231.htm
+  data_publicacao: '2025-01-29'
+  observacao: 'Microsoft Cloud proxy (Q2 FY25: US$ 40,9 bi; 6M=79,8 bi)'
+- ticker: MSFT
+  periodo: 2025Q1
+  valor_usd: 42400000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR MSFT 10-Q (0000950170-25-061046)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/789019/000095017025061046/msft-20250331.htm
+  data_publicacao: '2025-04-30'
+  observacao: 'Microsoft Cloud proxy (Q3 FY25: US$ 42,4 bi; 9M=122,2 bi)'
+- ticker: MSFT
+  periodo: 2025Q2
+  valor_usd: 46700000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR MSFT 10-K (0000950170-25-100235)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/789019/000095017025100235/msft-20250630.htm
+  data_publicacao: '2025-07-30'
+  observacao: Microsoft Cloud proxy Q4 FY25 derivado (FY25 168,9 - 9M 122,2 = US$ 46,7 bi)
+- ticker: MSFT
+  periodo: 2025Q3
+  valor_usd: 49100000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR MSFT 10-Q (0001193125-25-256321)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/789019/000119312525256321/msft-20250930.htm
+  data_publicacao: '2025-10-29'
+  observacao: 'Microsoft Cloud proxy (Q1 FY26: US$ 49,1 bi; inalterado após reorg set/2026)'
+- ticker: MSFT
+  periodo: 2025Q4
+  valor_usd: 51500000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR MSFT 10-Q (0001193125-26-027207)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/789019/000119312526027207/msft-20251231.htm
+  data_publicacao: '2026-01-28'
+  observacao: 'Microsoft Cloud proxy (Q2 FY26: US$ 51,5 bi; 6M=100,6 bi)'
+- ticker: MSFT
+  periodo: 2026Q1
+  valor_usd: 54500000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR MSFT 10-Q (0001193125-26-191507)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/789019/000119312526191507/msft-20260331.htm
+  data_publicacao: '2026-04-29'
+  observacao: 'Microsoft Cloud proxy (Q3 FY26: US$ 54,5 bi; 9M=155,1 bi)'
+- ticker: MSFT
+  periodo: 2026Q2
+  valor_usd: 59300000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR MSFT 10-K (0001193125-26-323660)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/789019/000119312526323660/msft-20260630.htm
+  data_publicacao: '2026-07-29'
+  observacao: Microsoft Cloud proxy Q4 FY26 (FY26 214,4 - 9M 155,1 = US$ 59,3 bi; conf. 8-K 29/07/2026)
+- ticker: MSFT
+  periodo: 2026Q3
+  valor_usd: 63900000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR MSFT 10-Q (0001193125-26-436133)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/789019/000119312526436133/R85.htm
+  data_publicacao: '2026-10-28'
+  observacao: 'Microsoft Cloud proxy (Q1 FY27: US$ 63,9 bi; mantém definição consistente após reorg set/2026)'
+- ticker: GOOGL
+  periodo: 2022Q1
+  valor_usd: 5821000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR GOOGL 10-Q (0001652044-22-000029)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1652044/000165204422000029/goog-20220331.htm
+  data_publicacao: '2022-04-27'
+  observacao: Segmento Google Cloud (inclui Workspace; US$ 5.821 mi)
+- ticker: GOOGL
+  periodo: 2022Q2
+  valor_usd: 6276000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR GOOGL 10-Q (0001652044-22-000071)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1652044/000165204422000071/goog-20220630.htm
+  data_publicacao: '2022-07-27'
+  observacao: Segmento Google Cloud (US$ 6.276 mi; 6M=12.097 mi)
+- ticker: GOOGL
+  periodo: 2022Q3
+  valor_usd: 6868000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR GOOGL 10-Q (0001652044-22-000090)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1652044/000165204422000090/goog-20220930.htm
+  data_publicacao: '2022-10-26'
+  observacao: Segmento Google Cloud (US$ 6.868 mi; 9M=18.965 mi)
+- ticker: GOOGL
+  periodo: 2022Q4
+  valor_usd: 7315000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR GOOGL 10-K (0001652044-23-000016)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1652044/000165204423000016/goog-20221231.htm
+  data_publicacao: '2023-02-03'
+  observacao: Segmento Google Cloud Q4 derivado (FY2022 26.280 - 9M 18.965 = US$ 7.315 mi)
+- ticker: GOOGL
+  periodo: 2023Q1
+  valor_usd: 7454000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR GOOGL 10-Q (0001652044-23-000045)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1652044/000165204423000045/goog-20230331.htm
+  data_publicacao: '2023-04-26'
+  observacao: Segmento Google Cloud (US$ 7.454 mi)
+- ticker: GOOGL
+  periodo: 2023Q2
+  valor_usd: 8031000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR GOOGL 10-Q (0001652044-23-000070)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1652044/000165204423000070/goog-20230630.htm
+  data_publicacao: '2023-07-26'
+  observacao: Segmento Google Cloud (US$ 8.031 mi; 6M=15.485 mi)
+- ticker: GOOGL
+  periodo: 2023Q3
+  valor_usd: 8411000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR GOOGL 10-Q (0001652044-23-000094)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1652044/000165204423000094/goog-20230930.htm
+  data_publicacao: '2023-10-25'
+  observacao: Segmento Google Cloud (US$ 8.411 mi; 9M=23.896 mi)
+- ticker: GOOGL
+  periodo: 2023Q4
+  valor_usd: 9192000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR GOOGL 10-K (0001652044-24-000022)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1652044/000165204424000022/R43.htm
+  data_publicacao: '2024-01-31'
+  observacao: Segmento Google Cloud Q4 derivado (FY2023 33.088 - 9M 23.896 = US$ 9.192 mi)
+- ticker: GOOGL
+  periodo: 2024Q1
+  valor_usd: 9574000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR GOOGL 10-Q (0001652044-24-000053)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1652044/000165204424000053/R68.htm
+  data_publicacao: '2024-04-26'
+  observacao: Segmento Google Cloud (US$ 9.574 mi)
+- ticker: GOOGL
+  periodo: 2024Q2
+  valor_usd: 10347000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR GOOGL 10-Q (0001652044-24-000079)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1652044/000165204424000079/R69.htm
+  data_publicacao: '2024-07-24'
+  observacao: Segmento Google Cloud (US$ 10.347 mi; 6M=19.921 mi)
+- ticker: GOOGL
+  periodo: 2024Q3
+  valor_usd: 11353000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR GOOGL 10-Q (0001652044-24-000118)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1652044/000165204424000118/R73.htm
+  data_publicacao: '2024-10-30'
+  observacao: Segmento Google Cloud (US$ 11.353 mi; 9M=31.274 mi)
+- ticker: GOOGL
+  periodo: 2024Q4
+  valor_usd: 11955000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR GOOGL 10-K (0001652044-25-000014)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1652044/000165204425000014/R45.htm
+  data_publicacao: '2025-02-05'
+  observacao: Segmento Google Cloud Q4 derivado (FY2024 43.229 - 9M 31.274 = US$ 11.955 mi)
+- ticker: GOOGL
+  periodo: 2025Q1
+  valor_usd: 12260000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR GOOGL 10-Q (0001652044-25-000043)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1652044/000165204425000043/R39.htm
+  data_publicacao: '2025-04-25'
+  observacao: Segmento Google Cloud (US$ 12.260 mi)
+- ticker: GOOGL
+  periodo: 2025Q2
+  valor_usd: 13624000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR GOOGL 10-Q (0001652044-25-000062)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1652044/000165204425000062/R39.htm
+  data_publicacao: '2025-07-24'
+  observacao: Segmento Google Cloud (US$ 13.624 mi; 6M=25.884 mi)
+- ticker: GOOGL
+  periodo: 2025Q3
+  valor_usd: 15157000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR GOOGL 10-Q (0001652044-25-000091)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1652044/000165204425000091/R38.htm
+  data_publicacao: '2025-10-30'
+  observacao: Segmento Google Cloud (US$ 15.157 mi; 9M=41.041 mi)
+- ticker: GOOGL
+  periodo: 2025Q4
+  valor_usd: 17664000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR GOOGL 10-K (0001652044-26-000018)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1652044/000165204426000018/R44.htm
+  data_publicacao: '2026-02-05'
+  observacao: Segmento Google Cloud Q4 derivado (FY2025 58.705 - 9M 41.041 = US$ 17.664 mi)
+- ticker: GOOGL
+  periodo: 2026Q1
+  valor_usd: 20028000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR GOOGL 10-Q (0001652044-26-000048)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1652044/000165204426000048/R39.htm
+  data_publicacao: '2026-04-30'
+  observacao: Segmento Google Cloud (US$ 20.028 mi)
+- ticker: GOOGL
+  periodo: 2026Q2
+  valor_usd: 24768000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR GOOGL 10-Q (0001652044-26-000071)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1652044/000165204426000071/R39.htm
+  data_publicacao: '2026-07-23'
+  observacao: Segmento Google Cloud (US$ 24.768 mi; 6M=44.796 mi)
+- ticker: GOOGL
+  periodo: 2026Q3
+  valor_usd: 30709000000
+  classe_dado: C
+  is_proxy: true
+  in_sample: true
+  fonte: SEC EDGAR GOOGL 10-Q (0001652044-26-000084)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1652044/000165204426000084/R39.htm
+  data_publicacao: '2026-10-29'
+  observacao: Segmento Google Cloud (US$ 30.709 mi; 9M=75.505 mi)
+rpo_backlog_trimestral:
+- ticker: AMZN
+  metrica: RPO_TOTAL
+  periodo: 2022Q1
+  valor_usd: 88900000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-22-000013)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872422000013/R31.htm
+  data_publicacao: '2022-04-29'
+  observacao: 'RPO contratos > 1 ano (primariamente AWS): US$ 88,9 bi'
+- ticker: AMZN
+  metrica: RPO_TOTAL
+  periodo: 2022Q2
+  valor_usd: 100100000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-22-000019)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872422000019/R32.htm
+  data_publicacao: '2022-07-29'
+  observacao: 'RPO contratos > 1 ano (primariamente AWS): US$ 100,1 bi'
+- ticker: AMZN
+  metrica: RPO_TOTAL
+  periodo: 2022Q3
+  valor_usd: 104300000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-22-000023)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872422000023/R32.htm
+  data_publicacao: '2022-10-28'
+  observacao: 'RPO contratos > 1 ano (primariamente AWS): US$ 104,3 bi'
+- ticker: AMZN
+  metrica: RPO_TOTAL
+  periodo: 2022Q4
+  valor_usd: 110400000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-K (0001018724-23-000004)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872423000004/R50.htm
+  data_publicacao: '2023-02-03'
+  observacao: 'RPO contratos > 1 ano (primariamente AWS): US$ 110,4 bi'
+- ticker: AMZN
+  metrica: RPO_TOTAL
+  periodo: 2023Q1
+  valor_usd: 122000000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-23-000008)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872423000008/R32.htm
+  data_publicacao: '2023-04-28'
+  observacao: 'RPO contratos > 1 ano (primariamente AWS): US$ 122,0 bi'
+- ticker: AMZN
+  metrica: RPO_TOTAL
+  periodo: 2023Q2
+  valor_usd: 132100000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-23-000012)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872423000012/R33.htm
+  data_publicacao: '2023-08-04'
+  observacao: 'RPO contratos > 1 ano (primariamente AWS): US$ 132,1 bi'
+- ticker: AMZN
+  metrica: RPO_TOTAL
+  periodo: 2023Q3
+  valor_usd: 133000000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-23-000018)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872423000018/R31.htm
+  data_publicacao: '2023-10-27'
+  observacao: 'RPO contratos > 1 ano (primariamente AWS): US$ 133,0 bi'
+- ticker: AMZN
+  metrica: RPO_TOTAL
+  periodo: 2023Q4
+  valor_usd: 155700000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-K (0001018724-24-000008)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872424000008/R52.htm
+  data_publicacao: '2024-02-02'
+  observacao: 'RPO contratos > 1 ano (primariamente AWS): US$ 155,7 bi'
+- ticker: AMZN
+  metrica: RPO_TOTAL
+  periodo: 2024Q1
+  valor_usd: 157700000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-24-000083)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872424000083/R33.htm
+  data_publicacao: '2024-05-01'
+  observacao: 'RPO contratos > 1 ano (primariamente AWS): US$ 157,7 bi'
+- ticker: AMZN
+  metrica: RPO_TOTAL
+  periodo: 2024Q2
+  valor_usd: 156600000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-24-000130)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872424000130/R33.htm
+  data_publicacao: '2024-08-02'
+  observacao: 'RPO contratos > 1 ano (primariamente AWS): US$ 156,6 bi'
+- ticker: AMZN
+  metrica: RPO_TOTAL
+  periodo: 2024Q3
+  valor_usd: 164000000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-24-000161)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872424000161/R33.htm
+  data_publicacao: '2024-11-01'
+  observacao: 'RPO contratos > 1 ano (primariamente AWS): US$ 164,0 bi'
+- ticker: AMZN
+  metrica: RPO_TOTAL
+  periodo: 2024Q4
+  valor_usd: 177000000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-K (0001018724-25-000004)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872425000004/R53.htm
+  data_publicacao: '2025-02-07'
+  observacao: 'RPO contratos > 1 ano (primariamente AWS): US$ 177,0 bi'
+- ticker: AMZN
+  metrica: RPO_TOTAL
+  periodo: 2025Q1
+  valor_usd: 189000000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-25-000036)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872425000036/R33.htm
+  data_publicacao: '2025-05-02'
+  observacao: 'RPO contratos > 1 ano (primariamente AWS): US$ 189,0 bi'
+- ticker: AMZN
+  metrica: RPO_TOTAL
+  periodo: 2025Q2
+  valor_usd: 195000000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-25-000086)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872425000086/R33.htm
+  data_publicacao: '2025-08-01'
+  observacao: 'RPO contratos > 1 ano (primariamente AWS): US$ 195,0 bi'
+- ticker: AMZN
+  metrica: RPO_TOTAL
+  periodo: 2025Q3
+  valor_usd: 200000000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-25-000123)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872425000123/R32.htm
+  data_publicacao: '2025-10-31'
+  observacao: 'RPO contratos > 1 ano (primariamente AWS): US$ 200,0 bi'
+- ticker: AMZN
+  metrica: RPO_TOTAL
+  periodo: 2025Q4
+  valor_usd: 244000000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-K (0001018724-26-000004)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872426000004/R52.htm
+  data_publicacao: '2026-02-06'
+  observacao: 'RPO contratos > 1 ano (primariamente AWS): US$ 244,0 bi'
+- ticker: AMZN
+  metrica: RPO_TOTAL
+  periodo: 2026Q1
+  valor_usd: 364000000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-26-000014)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872426000014/R32.htm
+  data_publicacao: '2026-04-30'
+  observacao: 'RPO contratos > 1 ano (primariamente AWS; inclui expansão OpenAI): US$ 364,0 bi'
+- ticker: AMZN
+  metrica: RPO_TOTAL
+  periodo: 2026Q2
+  valor_usd: 496000000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-26-000026)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872426000026/R33.htm
+  data_publicacao: '2026-07-31'
+  observacao: 'RPO contratos > 1 ano (primariamente AWS; inclui expansões OpenAI e Anthropic): US$ 496,0 bi'
+- ticker: AMZN
+  metrica: RPO_TOTAL
+  periodo: 2026Q3
+  valor_usd: 578000000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR AMZN 10-Q (0001018724-26-000040)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872426000040/R32.htm
+  data_publicacao: '2026-10-30'
+  observacao: 'RPO contratos > 1 ano (primariamente AWS; vida média pond. 6,1 anos): US$ 578,0 bi'
 emissores_estrangeiros_3_campos: []
-
-# Receita mensal da TSMC em TWD (P2.2 / F5)
-# Conversão para USD: NTD / DEXTAUS (média mensal do período).
-# Exemplo:
-# - periodo: "2025-12"
-#   valor_twd: 278163000000
-#   classe_dado: "A"
-#   in_sample: true
-#   fonte: "TSMC Monthly Revenue Report"
-#   data_publicacao: "2026-01-10"
-tsmc_receita_mensal: []
-
-# ARR de plataforma em cibersegurança (P5.2: CRWD ARR, PANW NGS ARR)
-# Exemplo:
-# - ticker: CRWD
-#   metrica: "ARR"
-#   periodo: "2025Q4"
-#   valor_usd: 4240000000
-#   classe_dado: "A"
-#   in_sample: true
-#   fonte: "CRWD Earnings Release"
-#   data_publicacao: "2026-03-04"
+tsmc_receita_mensal:
+- periodo: 2024-01
+  valor_twd: 215785127000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-24-000014)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617924000014/tsm-revenue20240207x6k.htm
+  data_publicacao: '2024-02-07'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 215,785,127 mil (NT$ 215,785 mi)'
+- periodo: 2024-02
+  valor_twd: 181648270000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-24-000026)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617924000026/tsm-revenue20240308x6k.htm
+  data_publicacao: '2024-03-08'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 181,648,270 mil (NT$ 181,648 mi)'
+- periodo: 2024-03
+  valor_twd: 195210804000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-24-000042)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617924000042/tsm-revenue20240410x6k.htm
+  data_publicacao: '2024-04-10'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 195,210,804 mil (NT$ 195,211 mi)'
+- periodo: 2024-04
+  valor_twd: 236021112000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-24-000056)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617924000056/tsm-revenue20240510x6k.htm
+  data_publicacao: '2024-05-10'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 236,021,112 mil (NT$ 236,021 mi)'
+- periodo: 2024-05
+  valor_twd: 229620372000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-24-000076)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617924000076/tsm-revenue20240607x6k.htm
+  data_publicacao: '2024-06-07'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 229,620,372 mil (NT$ 229,620 mi)'
+- periodo: 2024-06
+  valor_twd: 207868693000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-24-000081)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617924000081/tsm-revenue20240710x6k.htm
+  data_publicacao: '2024-07-10'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 207,868,693 mil (NT$ 207,869 mi)'
+- periodo: 2024-07
+  valor_twd: 256953058000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-24-000090)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617924000090/tsm-revenue20240809x6k.htm
+  data_publicacao: '2024-08-09'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 256,953,058 mil (NT$ 256,953 mi)'
+- periodo: 2024-08
+  valor_twd: 250866368000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-24-000106)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617924000106/tsm-revenue20240910.htm
+  data_publicacao: '2024-09-10'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 250,866,368 mil (NT$ 250,866 mi)'
+- periodo: 2024-09
+  valor_twd: 251872717000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-24-000114)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617924000114/tsm-revenue20241009.htm
+  data_publicacao: '2024-10-09'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 251,872,717 mil (NT$ 251,873 mi)'
+- periodo: 2024-10
+  valor_twd: 314239713000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-24-000122)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617924000122/tsm-revenue20241108.htm
+  data_publicacao: '2024-11-08'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 314,239,713 mil (NT$ 314,240 mi)'
+- periodo: 2024-11
+  valor_twd: 276058358000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-24-000132)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617924000132/tsm-revenue20241210.htm
+  data_publicacao: '2024-12-10'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 276,058,358 mil (NT$ 276,058 mi)'
+- periodo: 2024-12
+  valor_twd: 278163107000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-25-000002)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617925000002/tsm-revenue20250110.htm
+  data_publicacao: '2025-01-10'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 278,163,107 mil (NT$ 278,163 mi)'
+- periodo: 2025-01
+  valor_twd: 293288038000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-25-000013)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617925000013/tsm-revenue20250210.htm
+  data_publicacao: '2025-02-10'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 293,288,038 mil (NT$ 293,288 mi)'
+- periodo: 2025-02
+  valor_twd: 260008796000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-25-000026)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617925000026/tsm-revenue20250310.htm
+  data_publicacao: '2025-03-10'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 260,008,796 mil (NT$ 260,009 mi)'
+- periodo: 2025-03
+  valor_twd: 285956830000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-25-000033)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617925000033/tsm-revenue20250410.htm
+  data_publicacao: '2025-04-10'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 285,956,830 mil (NT$ 285,957 mi)'
+- periodo: 2025-04
+  valor_twd: 349566940000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-25-000052)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617925000052/tsm-revenue20250509.htm
+  data_publicacao: '2025-05-09'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 349,566,940 mil (NT$ 349,567 mi)'
+- periodo: 2025-05
+  valor_twd: 320515951000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-25-000070)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617925000070/tsm-revenue20250610.htm
+  data_publicacao: '2025-06-10'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 320,515,951 mil (NT$ 320,516 mi)'
+- periodo: 2025-06
+  valor_twd: 263708978000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-25-000080)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617925000080/tsm-revenue20250710.htm
+  data_publicacao: '2025-07-10'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 263,708,978 mil (NT$ 263,709 mi)'
+- periodo: 2025-07
+  valor_twd: 323165707000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-25-000091)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617925000091/tsm-revenue20250808.htm
+  data_publicacao: '2025-08-08'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 323,165,707 mil (NT$ 323,166 mi)'
+- periodo: 2025-08
+  valor_twd: 335771691000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-25-000105)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617925000105/tsm-revenue20250910.htm
+  data_publicacao: '2025-09-10'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 335,771,691 mil (NT$ 335,772 mi)'
+- periodo: 2025-09
+  valor_twd: 330980920000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-25-000113)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617925000113/tsm-revenue20251009.htm
+  data_publicacao: '2025-10-09'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 330,980,920 mil (NT$ 330,980 mi)'
+- periodo: 2025-10
+  valor_twd: 367473051000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-25-000124)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617925000124/tsm-revenue20251110.htm
+  data_publicacao: '2025-11-10'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 367,473,051 mil (NT$ 367,473 mi)'
+- periodo: 2025-11
+  valor_twd: 343613802000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-25-000137)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617925000137/tsm-revenue20251210.htm
+  data_publicacao: '2025-12-10'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 343,613,802 mil (NT$ 343,614 mi)'
+- periodo: 2025-12
+  valor_twd: 335003568000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-26-000005)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617926000005/tsm-revenue20260109.htm
+  data_publicacao: '2026-01-09'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 335,003,568 mil (NT$ 335,003 mi)'
+- periodo: 2026-01
+  valor_twd: 401255128000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-26-000015)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617926000015/tsm-revenue20260210.htm
+  data_publicacao: '2026-02-10'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 401,255,128 mil (NT$ 401,255 mi)'
+- periodo: 2026-02
+  valor_twd: 317656613000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-26-000031)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617926000031/tsm-revenue20260310.htm
+  data_publicacao: '2026-03-10'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 317,656,613 mil (NT$ 317,657 mi)'
+- periodo: 2026-03
+  valor_twd: 415191699000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-26-000136)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617926000136/tsm-revenue20260410.htm
+  data_publicacao: '2026-04-10'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 415,191,699 mil (NT$ 415,191 mi)'
+- periodo: 2026-04
+  valor_twd: 410725118000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-26-000213)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617926000213/tsm-revenue20260508.htm
+  data_publicacao: '2026-05-08'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 410,725,118 mil (NT$ 410,726 mi)'
+- periodo: 2026-05
+  valor_twd: 416975163000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-26-000367)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617926000367/tsm-revenue20260610.htm
+  data_publicacao: '2026-06-10'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 416,975,163 mil (NT$ 416,975 mi)'
+- periodo: 2026-06
+  valor_twd: 442679969000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-26-000447)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617926000447/tsm-revenue20260713.htm
+  data_publicacao: '2026-07-13'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 442,679,969 mil (NT$ 442,680 mi)'
+- periodo: 2026-07
+  valor_twd: 467580548000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-26-000471)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617926000471/tsm-revenue20260810.htm
+  data_publicacao: '2026-08-10'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 467,580,548 mil (NT$ 467,580 mi)'
+- periodo: 2026-08
+  valor_twd: 514805337000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-26-000658)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617926000658/tsm-revenue20260910.htm
+  data_publicacao: '2026-09-10'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 514,805,337 mil (NT$ 514,806 mi)'
+- periodo: 2026-09
+  valor_twd: 511857399000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-26-000680)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617926000680/tsm-revenue20261008.htm
+  data_publicacao: '2026-10-08'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 511,857,399 mil (NT$ 511,857 mi)'
+- periodo: 2026-10
+  valor_twd: 586890319000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-26-000796)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617926000796/tsm-revenue20261110.htm
+  data_publicacao: '2026-11-10'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 586,890,319 mil (NT$ 586,890 mi)'
+- periodo: 2026-11
+  valor_twd: 561906541000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-26-000870)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617926000870/tsm-revenue20261210.htm
+  data_publicacao: '2026-12-10'
+  observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 561,906,541 mil (NT$ 561,907 mi)'
 arr_ciberseguranca: []
-
-# ARR de players privados (P3.3: OpenAI, Anthropic, Cursor) — Classe C, contexto apenas, nunca trava F4
-# Exemplo:
-# - entidade: "OPENAI"
-#   periodo: "2025-12"
-#   valor_usd: 10000000000
-#   classe_dado: "C"
-#   in_sample: true
-#   fonte: "Declaração pública / imprensa"
-#   data_publicacao: "2025-12-15"
 arr_privados: []
-
-# Alterações de vida útil de servidores nos hyperscalers (quebras de série para P4.3)
-# Exemplo:
-# - ticker: META
-#   data_efetiva: "2025-01-01"
-#   periodo_quebra: "2025Q1"
-#   vida_util_anterior_anos: 5.0
-#   vida_util_nova_anos: 5.5
-#   quebra_serie: true
-#   fonte: "META 10-K FY2024"
-#   observacao: "Extensão da vida útil estimada de servidores e equipamentos de rede."
 vida_util_servidores: []
-
-# Flags de financiamento circular / SPV / vendor financing extraídos de 10-K/8-K (Classe A)
-# Exemplo:
-# - ticker: CRWV
-#   contraparte: "NVDA"
-#   periodo: "2025Q1"
-#   tipo_evento: "FINANCIAMENTO_FORNECEDOR_OU_SPV"
-#   valor_estimado_usd: null
-#   flag_ativo: true
-#   classe_dado: "A"
-#   fonte_documento: "S-1 / 10-K"
-#   data_documento: "2025-03-03"
-#   resumo: "Descrição factual extraída do documento regulatório."
 flags_circularidade: []
-
-# Benchmarks de P1 (P1.1 METR/Epoch, P1.2 preço de inferência, P1.3 custo por tarefa agêntica) — Classe C
 p1_benchmarks: []
-
-# Leilões de capacidade PJM (P2.3(ii), US$/MW-dia)
 p2_leiloes_pjm: []
-
-# Instalações anuais de robôs IFR World Robotics (P6.1, anual)
 p6_ifr_robotica: []

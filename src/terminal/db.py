@@ -884,12 +884,19 @@ def init_db(
     config_dir: Path | str = DEFAULT_CONFIG_DIR,
     manual_inputs_path: Path | str = DEFAULT_MANUAL_INPUTS_PATH,
     sync_configs: bool = True,
+    sync_manual: bool = False,
 ) -> sqlite3.Connection:
-    """Inicializa a base SQLite: aplica migrações e sincroniza YAML de configuração e manuais."""
+    """Inicializa a base SQLite: aplica migrações e sincroniza YAML de configuração.
+
+    Por padrão ``sync_manual=False`` para evitar inserir ``manual_inputs.yaml`` antes
+    da carga de FX (FRED) ou poluir bases temporárias de teste; a ingestão auditada
+    de manuais ocorre via ``ingest_manual_inputs`` (ou ``sync_manual=True`` explícito).
+    """
     conn = get_connection(db_path)
     apply_migrations(conn, migrations_dir=migrations_dir)
     if sync_configs:
         sync_config_to_db(conn, config_dir=config_dir)
+    if sync_manual:
         sync_manual_inputs_to_db(conn, manual_inputs_path=manual_inputs_path)
     return conn
 
