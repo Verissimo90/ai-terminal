@@ -8,6 +8,7 @@ Disciplina:
 from __future__ import annotations
 
 import calendar
+import json
 import sqlite3
 from datetime import date
 from pathlib import Path
@@ -353,3 +354,176 @@ def load_hyperscalers_ttm(
         )
     finally:
         conn.close()
+
+
+def _safe_json_loads(raw: Any) -> dict[str, Any]:
+    if not raw or not isinstance(raw, str):
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except json.JSONDecodeError:
+        return {}
+
+
+def load_audit_diagnostics(db_path: Path | str = DEFAULT_DB_PATH) -> dict[str, Any]:
+    """Lê diagnóstico rápido de auditoria (ABBNY, Stooq, cobertura e notas EDGAR) em modo read-only."""
+    conn = open_readonly_connection(db_path)
+    try:
+        cestas_cfg = conn.execute(
+            "SELECT COUNT(*) AS n FROM cfg_cestas WHERE ativa = 1"
+        ).fetchone()
+        ativos_cfg = conn.execute(
+            "SELECT COUNT(*) AS n FROM cfg_ativos WHERE ativo = 1"
+        ).fetchone()
+
+        # Status da ABB / ABBNY
+        abb_cfg = conn.execute(
+            """
+            SELECT ticker, ticker_fonte_preco, ticker_stooq, otc, gap_max_dias_uteis
+            FROM cfg_ativos
+            WHERE ticker = 'ABB'
+            """
+        ).fetchone()
+        abb_price = conn.execute(
+            """
+            SELECT COUNT(DISTINCT data_pregao) AS n_pregoes,
+                   MIN(data_pregao) AS primeiro_pregao,
+                   MAX(data_pregao) AS ultimo_pregao
+            FROM precos_diarios
+            WHERE ticker = 'ABB' AND fonte = 'YFINANCE'
+            """
+        ).fetchone()
+        abb_log = conn.execute(
+            """
+            SELECT run_id, severidade, regra, detalhes, criado_em
+            FROM qualidade_dados_log
+            WHERE chave_entidade = 'ABB' AND regra = 'VALIDACAO_SIMBOLO_PRECO'
+            ORDER BY id DESC
+            LIMIT 1
+            """
+        ).fetchone()
+        abb_log_details = _safe_json_loads(abb_log["detalhes"]) if abb_log else {}
+
+        abb_info: dict[str, Any] = {
+            "ticker": "ABB",
+            "ticker_fonte_preco": str(abb_cfg["ticker_fonte_preco"]) if abb_cfg else None,
+            "otc": bool(abb_cfg["otc"]) if abb_cfg else False,
+            "gap_max_dias_uteis": int(abb_cfg["gap_max_dias_uteis"]) if abb_cfg else None,
+            "pregoes_coletados": int(abb_price["n_pregoes"] or 0) if abb_price else 0,
+            "primeiro_pregao": abb_price["primeiro_pregao"] if abb_price else None,
+            "ultimo_pregao": abb_price["ultimo_pregao"] if abb_price else None,
+            "validacao_status": abb_log_details.get("status"),
+            "simbolo_validado": abb_log_details.get("simbolo_validado")
+            or (str(abb_cfg["ticker_fonte_preco"]) if abb_cfg else None),
+            "fallback_ativado": bool(abb_log_details.get("fallback_ativado", False)),
+        }
+
+        # Status Stooq (preços + precos_validacao_cruzada + qualidade_dados_log)
+        stooq_prices = conn.execute(
+            "SELECT COUNT(*) AS n FROM precos_diarios WHERE fonte = 'STOOQ'"
+        ).fetchone()
+        cross_rows = conn.execute(
+            """
+            SELECT status, COUNT(*) AS n
+            FROM precos_validacao_cruzada
+            GROUP BY status
+            """
+        ).fetchall()
+        cross_counts = {str(r["status"]): int(r["n"]) for r in cross_rows}
+
+        latest_yf_run = conn.execute(
+            "SELECT MAX(run_id) AS run_id FROM ingestao_runs WHERE fonte = 'YFINANCE'"
+        ).fetchone()
+        yf_run_id = latest_yf_run["run_id"] if latest_yf_run else None
+
+        if yf_run_id is not None:
+            stooq_logs = conn.execute(
+                """
+                SELECT chave_entidade, severidade, regra, detalhes, criado_em
+                FROM qualidade_dados_log
+                WHERE entidade = 'VALIDACAO_STOOQ' AND run_id = ?
+                ORDER BY id DESC
+                """,
+                (yf_run_id,),
+            ).fetchall()
+        else:
+            stooq_logs = conn.execute(
+                """
+                SELECT chave_entidade, severidade, regra, detalhes, criado_em
+                FROM qualidade_dados_log
+                WHERE entidade = 'VALIDACAO_STOOQ'
+                ORDER BY id DESC
+                LIMIT 20
+                """
+            ).fetchall()
+
+        cb_event = next((r for r in stooq_logs if r["regra"] == "STOOQ_CIRCUIT_BREAKER"), None)
+        fail_events = [r for r in stooq_logs if r["regra"] == "STOOQ_FALHA_COLETA"]
+        rate_limit_events = [r for r in stooq_logs if "RATE_LIMIT" in str(r["regra"]).upper()]
+
+        stooq_info: dict[str, Any] = {
+            "n_precos_stooq": int(stooq_prices["n"] or 0) if stooq_prices else 0,
+            "validacao_cruzada_counts": cross_counts,
+            "total_pares_validacao": sum(cross_counts.values()),
+            "circuit_breaker_ativado": cb_event is not None,
+            "circuit_breaker_motivo": _safe_json_loads(cb_event["detalhes"]).get("motivo")
+            if cb_event
+            else None,
+            "falhas_coleta": len(fail_events),
+            "rate_limit_eventos": len(rate_limit_events),
+            "tickers_falha": [str(r["chave_entidade"]) for r in fail_events],
+        }
+
+        # Notas de qualidade do último run EDGAR
+        latest_edgar_run = conn.execute(
+            "SELECT MAX(run_id) AS run_id FROM ingestao_runs WHERE fonte = 'SEC_EDGAR'"
+        ).fetchone()
+        edgar_run_id = latest_edgar_run["run_id"] if latest_edgar_run else None
+        edgar_notes: list[dict[str, Any]] = []
+        if edgar_run_id is not None:
+            rows_eq = conn.execute(
+                """
+                SELECT chave_entidade, severidade, regra, detalhes
+                FROM qualidade_dados_log
+                WHERE entidade = 'EDGAR' AND run_id = ?
+                ORDER BY id ASC
+                """,
+                (edgar_run_id,),
+            ).fetchall()
+            for r in rows_eq:
+                edgar_notes.append(
+                    {
+                        "ticker": str(r["chave_entidade"]),
+                        "severidade": str(r["severidade"]),
+                        "regra": str(r["regra"]),
+                        "detalhes": _safe_json_loads(r["detalhes"]),
+                    }
+                )
+
+        return {
+            "cestas_esperadas": int(cestas_cfg["n"] or 0) if cestas_cfg else 0,
+            "ativos_esperados": int(ativos_cfg["n"] or 0) if ativos_cfg else 0,
+            "abb": abb_info,
+            "stooq": stooq_info,
+            "edgar_quality_notes": edgar_notes,
+        }
+    finally:
+        conn.close()
+
+
+def load_terminal_snapshot(
+    db_path: Path | str = DEFAULT_DB_PATH,
+    *,
+    min_periodo: str = "2021Q1",
+) -> dict[str, Any]:
+    """Carrega snapshot somente leitura completo para ``explanations.build_terminal_readings``."""
+    meta_df, series_df = load_baskets_daily(db_path)
+    return {
+        "status": load_db_status(db_path),
+        "meta_cestas": meta_df,
+        "series_diarias": series_df,
+        "baskets_summary": load_baskets_summary_and_rs(db_path),
+        "hyperscalers_ttm": load_hyperscalers_ttm(db_path, min_periodo=min_periodo),
+        "audit": load_audit_diagnostics(db_path),
+    }

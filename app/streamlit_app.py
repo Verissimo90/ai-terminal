@@ -1,8 +1,9 @@
 """AI Terminal — Interface minimalista do MVP 1 (somente leitura do SQLite local).
 
 Regra rígida:
-- Lê exclusivamente ``data/ai_terminal.db`` (modo read-only) e nunca chama APIs externas.
-- Organizado em 3 abas: Cestas (Base 100), Força Relativa e Hyperscalers (CAPEX & Caixa).
+- Lê exclusivamente ``data/ai_terminal.db`` (modo read-only) e nunca chama APIs externas ou LLM.
+- Organizado em 4 abas: Cestas (Base 100), Força Relativa, Hyperscalers (CAPEX & Caixa)
+  e Leitura & Glossário.
 """
 
 from __future__ import annotations
@@ -20,10 +21,20 @@ SRC_DIR = PROJECT_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from terminal.explanations import build_terminal_readings  # noqa: E402
+from terminal.glossario import (  # noqa: E402
+    ENUNCIADO_TESE,
+    GLOSSARIO_CATEGORIAS,
+    MATRIZ_CENARIOS_CAUSAIS,
+    NOTAS_ARQUITETURA_UNIVERSO,
+    REGRAS_LEITURA_TESE,
+    filter_glossary_entries,
+)
 from terminal.read_model import (  # noqa: E402
     DEFAULT_DB_PATH,
     compute_basket_spread_series,
     compute_window_spread,
+    load_audit_diagnostics,
     load_baskets_daily,
     load_baskets_summary_and_rs,
     load_db_status,
@@ -65,6 +76,11 @@ def cached_baskets_summary(db_str: str) -> pd.DataFrame:
 @st.cache_data(ttl=60, show_spinner=False)
 def cached_hyperscalers_ttm(db_str: str) -> pd.DataFrame:
     return load_hyperscalers_ttm(db_str, min_periodo="2021Q1")
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def cached_audit_diagnostics(db_str: str) -> dict[str, Any]:
+    return load_audit_diagnostics(db_str)
 
 
 def _fmt_pct(val: float | None, *, signed: bool = True) -> str:
@@ -109,11 +125,12 @@ st.caption(
     "Camada B (SEC EDGAR) usa trimestres calendarizados e TTM de 4 trimestres consecutivos."
 )
 
-tab_cestas, tab_rs, tab_hyper = st.tabs(
+tab_cestas, tab_rs, tab_hyper, tab_leitura = st.tabs(
     [
         ":material/show_chart: Cestas (Base 100)",
         ":material/compare_arrows: Força Relativa",
         ":material/account_balance: Hyperscalers (CAPEX & Caixa)",
+        ":material/menu_book: Leitura & Glossário",
     ],
     on_change="rerun",
     key="mvp1_tabs",
@@ -759,3 +776,225 @@ with tab_hyper:
                         },
                         alt=f"Tabela trimestral auditável de métricas TTM, datas de publicação e flags de derivação para {scope_choice}",
                     )
+
+# =============================================================================
+# ABA 4: LEITURA & GLOSSÁRIO
+# =============================================================================
+with tab_leitura:
+    if tab_leitura.open:
+        _meta_df, series_df = cached_baskets_daily(db_key)
+        summary_df = cached_baskets_summary(db_key)
+        ttm_all = cached_hyperscalers_ttm(db_key)
+        audit_info = cached_audit_diagnostics(db_key)
+
+        readings = build_terminal_readings(
+            {
+                "status": status,
+                "meta_cestas": _meta_df,
+                "series_diarias": series_df,
+                "baskets_summary": summary_df,
+                "hyperscalers_ttm": ttm_all,
+                "audit": audit_info,
+            }
+        )
+
+        # ---------------------------------------------------------------------
+        # TOPO: LEITURA ATUAL DO TERMINAL
+        # ---------------------------------------------------------------------
+        st.subheader("Leitura atual do terminal", anchor=False)
+        st.caption(
+            "Diagnóstico determinístico gerado diretamente da base SQLite local (sem LLM). "
+            + readings["regra_r4_aviso"]
+        )
+
+        row1_left, row1_right = st.columns(2)
+
+        with row1_left:
+            with st.container(border=True, height="stretch"):
+                st.markdown("**Liderança e atraso da cadeia (1M · 3M · 12M)**")
+                st.caption("Top 2 e bottom 2 entre as 8 cestas centrais em retorno absoluto e relativo a RSP.")
+                for bullet in readings["lideranca_cadeia"]["bullets"]:
+                    st.markdown(f"- {bullet}")
+
+        with row1_right:
+            with st.container(border=True, height="stretch"):
+                st.markdown("**Diagnóstico dos spreads-chave**")
+                st.caption("Rotação de precificação entre elos da cadeia (janela principal: 3M).")
+                for par in readings["spreads_chave"]["pares"]:
+                    janelas = par["janelas"]
+                    vals_txt = " · ".join(
+                        f"{w}: {(janelas[w]['spread'] * 100.0):+.1f} p.p."
+                        if (janelas.get(w) is not None and janelas[w].get("spread") is not None)
+                        else f"{w}: N/A"
+                        for w in ("1M", "3M", "12M")
+                    )
+                    if par["direcao"] == "positivo":
+                        dir_badge = ":green-badge[Spread positivo]"
+                    elif par["direcao"] == "negativo":
+                        dir_badge = ":orange-badge[Spread negativo]"
+                    else:
+                        dir_badge = ":gray-badge[Sem direção]"
+                    st.markdown(
+                        f"- **{par['rotulo']}** {dir_badge} ({vals_txt}) — {par['direcao_label']}."
+                    )
+                st.info(
+                    readings["spreads_chave"]["regra_r4_aviso"],
+                    icon=":material/gavel:",
+                )
+
+        row2_left, row2_right = st.columns(2)
+
+        with row2_left:
+            with st.container(border=True, height="stretch"):
+                st.markdown("**Raio-X de caixa Big4 (TTM)**")
+                big4_data = readings["raio_x_big4"]
+                big4_summary = big4_data.get("big4")
+                if big4_summary is not None:
+                    st.caption(
+                        f"Último TTM válido: **{big4_summary['periodo']}** · "
+                        f"Último `filed` SEC: **{big4_summary['filed_at'] or 'N/A'}** · "
+                        "FCF Margin é apenas exibição (não entra em sinais)."
+                    )
+                for bullet in big4_data["bullets"]:
+                    st.markdown(f"- {bullet}")
+
+                emissores_map = big4_data.get("emissores") or {}
+                if emissores_map:
+                    em_rows = []
+                    for tk, info in emissores_map.items():
+                        flags_txt = []
+                        if info["acima_1x"]:
+                            flags_txt.append(":red-badge[>= 1.0x]")
+                        if info["acelerando_capex_cfo"]:
+                            flags_txt.append(":orange-badge[Acelerando]")
+                        if not flags_txt:
+                            flags_txt.append(":green-badge[Coberto por CFO]")
+                        em_rows.append(
+                            {
+                                "Emissor": f"**{tk}** ({info['periodo']})",
+                                "CAPEX TTM": _fmt_usd_bi(info["capex_total_ttm"]),
+                                "CAPEX / CFO": _fmt_ratio_x(info["capex_sobre_cfo"]),
+                                "Arrend. Fin.": _fmt_pct(info["peso_arrend_fin"], signed=False),
+                                "D&A / Rec.": _fmt_pct(info["da_sobre_receita"], signed=False),
+                                "Sinalização": " ".join(flags_txt),
+                            }
+                        )
+                    st.table(
+                        pd.DataFrame(em_rows),
+                        border="horizontal",
+                        hide_index=True,
+                        alt="Resumo do último TTM de CAPEX, CAPEX sobre CFO, arrendamento financeiro e D&A sobre receita dos quatro hyperscalers",
+                    )
+
+                if big4_data["avisos"]:
+                    st.warning(
+                        "\n".join(f"- {aviso}" for aviso in big4_data["avisos"]),
+                        title="Alertas de caixa e notas contábeis",
+                    )
+
+        with row2_right:
+            with st.container(border=True, height="stretch"):
+                st.markdown("**Auditoria e limitações visíveis**")
+                st.caption("Estado da última coleta, cobertura de cestas, ABBNY, Stooq e lacunas conhecidas.")
+                aud = readings["auditoria_limitacoes"]
+                for bullet in aud["bullets"]:
+                    st.markdown(f"- {bullet}")
+                st.markdown("**Lacunas documentadas (v1.1)**")
+                for lacuna in aud["lacunas_documentadas"]:
+                    st.markdown(f"- {lacuna}")
+
+        # ---------------------------------------------------------------------
+        # MEIO: COMO INTERPRETAR CRUZAMENTOS (MATRIZ DE CENÁRIOS CAUSAIS)
+        # ---------------------------------------------------------------------
+        with st.container(border=True):
+            st.subheader("Como interpretar cruzamentos", anchor=False)
+            st.caption(
+                "Guia prático de causalidade: todo padrão de preço (Camada A) exige confirmação "
+                "na Camada B antes de sustentar ou falsear a tese."
+            )
+            scenarios_df = pd.DataFrame(
+                [
+                    {
+                        "Padrão observado no terminal": f"**{row['id']}** · {row['padrao_observado']}",
+                        "Leitura econômica provável": row["leitura_economica"],
+                        "Armadilha / o que NÃO conclui sozinho": row["armadilha_nao_conclui"],
+                        "O que confirmar na Camada B": row["confirmar_camada_b"],
+                    }
+                    for row in MATRIZ_CENARIOS_CAUSAIS
+                ]
+            )
+            st.table(
+                scenarios_df,
+                border="horizontal",
+                hide_index=True,
+                alt="Matriz de seis cenários causais ligando padrões observados no terminal à leitura econômica, armadilhas e confirmações na Camada B",
+            )
+
+        # ---------------------------------------------------------------------
+        # BASE: GLOSSÁRIO INTERATIVO
+        # ---------------------------------------------------------------------
+        with st.container(border=True):
+            st.subheader("Glossário interativo", anchor=False)
+            st.caption(
+                "Consulte qualquer uma das 12 cestas, regras contábeis/métricas ou critérios "
+                "F1–F5 e S1–S5 congelados no contrato v1.1."
+            )
+
+            selected_cat = st.segmented_control(
+                "Filtrar categoria do glossário",
+                options=list(GLOSSARIO_CATEGORIAS),
+                default="Tudo",
+                required=True,
+                key="glossario_categoria",
+            )
+            search_query = st.text_input(
+                "Buscar termo, cesta, métrica ou critério",
+                placeholder="Ex.: CAPEX/CFO, RSP, F3, Q4 derivado, ORCL, vida útil...",
+                key="glossario_busca",
+            )
+
+            cat_str = str(selected_cat or "Tudo")
+            q_str = str(search_query or "")
+
+            # Notas estruturais de contexto (tese e arquitetura de controles)
+            if cat_str in ("Tudo", "Falseabilidade (F1–F5)") and not q_str.strip():
+                regras_txt = " · ".join(
+                    f"**{r['estado']}:** {r['regra']}" for r in REGRAS_LEITURA_TESE
+                )
+                st.info(
+                    f"**Tese T (`thesis-v1`):** {ENUNCIADO_TESE}\n\n{regras_txt}",
+                    title="Mapa da tese e regra de leitura agregada",
+                )
+            elif cat_str == "Cestas e Controles" and not q_str.strip():
+                notas_txt = "\n".join(
+                    f"- **{n['titulo']}:** {n['resumo']}" for n in NOTAS_ARQUITETURA_UNIVERSO
+                )
+                st.info(
+                    notas_txt,
+                    title="Arquitetura de controles, exclusões e Regra R4",
+                )
+
+            filtered_items = filter_glossary_entries(categoria=cat_str, query=q_str)
+            st.caption(f"Exibindo **{len(filtered_items)}** item(ns) no glossário.")
+
+            if not filtered_items:
+                st.info(
+                    "Nenhum termo corresponde ao filtro atual. Limpe a busca ou selecione `Tudo`.",
+                    title="Sem resultados no glossário",
+                )
+            else:
+                glossary_rows = [
+                    {
+                        "Item": f"**{item['titulo']}**\n\n`{item['subtitulo']}`",
+                        "Status / Grupo": f":{item['badge_color']}-badge[{item['badge']}]",
+                        "Definição e papel causal": item["definicao"],
+                        "Notas, Camada B e MVP 1 vs. MVP 2": item["detalhe"],
+                    }
+                    for item in filtered_items
+                ]
+                st.table(
+                    pd.DataFrame(glossary_rows),
+                    border="horizontal",
+                    hide_index=True,
+                    alt="Glossário interativo filtrado por categoria e busca cobrindo cestas, controles, métricas contábeis, falseabilidade F1 a F5 e sinais compostos S1 a S5",
+                )
