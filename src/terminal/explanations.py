@@ -1,9 +1,10 @@
-"""Gerador determinístico de leituras do momento para o AI Terminal (MVP 1).
+"""Gerador determinístico de leituras do momento para o AI Terminal (MVP 1 + MVP 2).
 
 Disciplina:
 - 100% Python puro sobre os dados de ``read_model.py`` (sem LLM, sem rede, sem mutação do SQLite).
-- Resiliente a valores ``NULL`` / ``NaN`` e DataFrames parciais ou vazios.
+- Resiliente a valores ``NULL`` / ``NaN``, DataFrames parciais/vazios e bancos sem ``evaluate-mvp2``.
 - Toda leitura de Camada A (preço/spreads) anexa explicitamente a trava da Regra R4.
+- ``FCF_MARGIN`` permanece exclusivamente para exibição (nunca entra em semáforo/F1–F5/S1–S5).
 """
 
 from __future__ import annotations
@@ -547,11 +548,132 @@ def _build_big4_xray(ttm_df: pd.DataFrame) -> dict[str, Any]:
     }
 
 
+def _build_mvp2_executive_summary(scorecard: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Gera resumo executivo determinístico do Motor MVP 2 (TESE_GERAL, F1–F5, S1–S5 e top 3 manuais)."""
+    if not isinstance(scorecard, Mapping) or not scorecard.get("has_data"):
+        return {
+            "disponivel": False,
+            "veredito": "NAO_EXECUTADO",
+            "periodo_referencia": None,
+            "data_ref": None,
+            "in_sample": None,
+            "in_sample_label": None,
+            "motivo_tese": "Motor determinístico MVP 2 ainda não executado nesta base local.",
+            "counts": {},
+            "resumo_f": {},
+            "resumo_sinais": {},
+            "top_3_inputs_pendentes": [],
+            "bullets": [
+                "Motor determinístico MVP 2 ainda não executado nesta base local. "
+                "Execute `python -m terminal.cli evaluate-mvp2 --db data/ai_terminal.db` para popular `Scorecard & Tese`."
+            ],
+        }
+
+    tese = scorecard.get("tese_geral") or {}
+    tese_det = tese.get("detalhes") or {}
+    veredito = str(tese.get("estado") or "INCOMPLETO")
+    motivo_tese = str(tese_det.get("motivo") or f"Veredito consolidado: {veredito}.")
+    periodo_ref = scorecard.get("periodo_referencia") or tese.get("periodo_referencia") or "N/A"
+    data_ref = scorecard.get("data_ref") or tese.get("data_ref") or "N/A"
+    in_sample_val = int(scorecard.get("in_sample", 1))
+    in_sample_label = str(scorecard.get("in_sample_label") or ("IN-SAMPLE" if in_sample_val == 1 else "PROSPECTIVO"))
+    counts = dict(scorecard.get("counts") or {})
+
+    fals_list = list(scorecard.get("falseabilidade") or [])
+    sinais_list = list(scorecard.get("sinais") or [])
+    checklist = list(scorecard.get("manual_inputs_checklist") or [])
+    top_3 = checklist[:3]
+
+    resumo_f: dict[str, dict[str, Any]] = {}
+    f_tokens: list[str] = []
+    f5_dio_note = ""
+    for f in fals_list:
+        cid = str(f.get("condicao_id") or "")
+        st_f = str(f.get("estado") or "INCOMPLETO")
+        det = f.get("detalhes") or {}
+        resumo_f[cid] = {
+            "estado": st_f,
+            "cobertura_ok": int(f.get("cobertura_ok", 0)),
+            "trimestres_consecutivos": f.get("trimestres_consecutivos"),
+            "motivo": str(det.get("motivo") or ""),
+        }
+        f_tokens.append(f"`{cid}`: **{st_f}**")
+        if cid == "F5":
+            dio_arm = det.get("braco_dio_ttm") or {}
+            if dio_arm.get("ativo"):
+                f5_dio_note = (
+                    f" (braço `DIO_TTM` de `F5` **ATIVO** há "
+                    f"{dio_arm.get('trimestres_consecutivos', 0)} trimestres)"
+                )
+
+    resumo_sinais: dict[str, dict[str, Any]] = {}
+    s_tokens: list[str] = []
+    ativos_destaque: list[str] = []
+    for s in sinais_list:
+        code = str(s.get("codigo") or s.get("sinal_id") or "")
+        st_s = str(s.get("estado") or "INCOMPLETO")
+        ev = s.get("evidencias") or {}
+        resumo_sinais[code] = {
+            "estado": st_s,
+            "cobertura_ok": int(s.get("cobertura_ok", 0)),
+            "familias_convergentes": int(s.get("familias_convergentes") or 0),
+            "persistencia_obs": int(s.get("persistencia_obs") or 0),
+            "n_amostra": s.get("n_amostra"),
+            "ic_inferior": s.get("ic_inferior"),
+            "ic_superior": s.get("ic_superior"),
+            "motivo": str(ev.get("motivo") or ""),
+        }
+        s_tokens.append(f"`{code}`: **{st_s}**")
+        if st_s in ("DISPARADO", "ALERTA", "CANDIDATO") or st_s.startswith("CANDIDATO_"):
+            ativos_destaque.append(f"`{code}` ({st_s})")
+
+    bullets: list[str] = [
+        (
+            f"**Veredito da Tese (`TESE_GERAL`)**: **{veredito}** · "
+            f"Período **{periodo_ref}** · `data_ref` **{data_ref}** · Recorte **{in_sample_label}**. "
+            f"{motivo_tese}"
+        ),
+        (
+            f"**Falseabilidade (`F1`–`F5`)**: {' · '.join(f_tokens) if f_tokens else 'sem registros'}"
+            f"{f5_dio_note}."
+        ),
+        (
+            f"**Sinais Compostos (`S1`–`S5`)**: {' · '.join(s_tokens) if s_tokens else 'sem registros'}"
+            + (f" — Ativos: {', '.join(ativos_destaque)}." if ativos_destaque else ".")
+        ),
+    ]
+
+    if top_3:
+        top3_txt = "; ".join(
+            f"`{item['input_key']}` (destrava {', '.join(item['itens_bloqueados'])})"
+            for item in top_3
+        )
+        bullets.append(f"**Top 3 pendências em `manual_inputs.yaml`**: {top3_txt}.")
+    else:
+        bullets.append("**Cobertura de `manual_inputs.yaml`**: sem pendências bloqueando pilares, `F1`–`F5` ou `S1`–`S5`.")
+
+    return {
+        "disponivel": True,
+        "veredito": veredito,
+        "periodo_referencia": periodo_ref,
+        "data_ref": data_ref,
+        "in_sample": in_sample_val,
+        "in_sample_label": in_sample_label,
+        "motivo_tese": motivo_tese,
+        "counts": counts,
+        "resumo_f": resumo_f,
+        "resumo_sinais": resumo_sinais,
+        "top_3_inputs_pendentes": top_3,
+        "bullets": bullets,
+    }
+
+
 def _build_audit_and_limitations(
     status: Mapping[str, Any],
     summary_df: pd.DataFrame,
     ttm_df: pd.DataFrame,
     audit: Mapping[str, Any],
+    mvp2_available: bool = False,
 ) -> dict[str, Any]:
     """Resumo auditável da última coleta, cobertura das 12 cestas, ABBNY, Stooq e lacunas documentadas."""
     ultimo_pregao = status.get("ultimo_pregao") or "N/A"
@@ -645,8 +767,13 @@ def _build_audit_and_limitations(
         ),
         (
             "**Calibração estatística (`PENDENTE_CALIBRACAO`):** com `N < 12` observações fora da "
-            "amostra, o terminal exibe apenas nível e tendência; motor determinístico `F1`–`F5` e "
-            "`S1`–`S5` entra no MVP 2."
+            "amostra, o terminal mantém calibração conservadora em nível/tendência; "
+            + (
+                "o motor determinístico MVP 2 (`P1`–`P6`, `F1`–`F5`, `S1`–`S5`) está ativo e exibe "
+                "`INCOMPLETO` para qualquer regra sem cobertura completa em `manual_inputs.yaml`."
+                if mvp2_available
+                else "motor determinístico `F1`–`F5` e `S1`–`S5` entra ao executar `evaluate-mvp2`."
+            )
         ),
     ]
 
@@ -701,21 +828,31 @@ def build_terminal_readings(snapshot: Mapping[str, Any] | None) -> dict[str, Any
     - ``baskets_summary``: saída de ``load_baskets_summary_and_rs``
     - ``hyperscalers_ttm``: saída de ``load_hyperscalers_ttm``
     - ``audit``: saída de ``load_audit_diagnostics``
+    - ``mvp2_scorecard``: saída de ``load_mvp2_scorecard`` (opcional; compatível com bancos sem MVP 2)
     """
     snap = snapshot or {}
     status = snap.get("status") if isinstance(snap.get("status"), Mapping) else {}
     audit = snap.get("audit") if isinstance(snap.get("audit"), Mapping) else {}
+    mvp2_raw = snap.get("mvp2_scorecard") if isinstance(snap.get("mvp2_scorecard"), Mapping) else None
     summary_df = _as_dataframe(snap.get("baskets_summary"))
     series_df = _as_dataframe(snap.get("series_diarias"))
     ttm_df = _as_dataframe(snap.get("hyperscalers_ttm"))
 
+    motor_mvp2 = _build_mvp2_executive_summary(mvp2_raw)
     lideranca = _build_chain_leadership(summary_df)
     spreads = _build_key_spreads(series_df, summary_df)
     big4 = _build_big4_xray(ttm_df)
-    auditoria = _build_audit_and_limitations(status, summary_df, ttm_df, audit)
+    auditoria = _build_audit_and_limitations(
+        status,
+        summary_df,
+        ttm_df,
+        audit,
+        mvp2_available=bool(motor_mvp2.get("disponivel")),
+    )
 
     return {
         "regra_r4_aviso": REGRA_R4_AVISO,
+        "motor_mvp2": motor_mvp2,
         "lideranca_cadeia": lideranca,
         "spreads_chave": spreads,
         "raio_x_big4": big4,

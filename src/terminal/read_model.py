@@ -1,8 +1,9 @@
-"""Camada de leitura pura (somente leitura SQLite) para a interface Streamlit do MVP 1.
+"""Camada de leitura pura (somente leitura SQLite) para a interface Streamlit (MVP 1 + MVP 2).
 
 Disciplina:
 - Abre o SQLite exclusivamente em modo read-only (``mode=ro``), nunca muta a base nem aciona APIs externas.
 - Depende apenas da biblioteca padrão, ``pandas`` e módulos puros de normalização (sem ``yaml``/``requests``/``yfinance``).
+- ``FCF_MARGIN`` permanece isolado como métrica de exibição na aba de Hyperscalers e nunca entra no scorecard MVP 2.
 """
 
 from __future__ import annotations
@@ -27,6 +28,13 @@ METODO_PADRAO = "EW_DIARIO_V1"
 CTRL_SP500_EW = "CTRL_SP500_EW"
 CTRL_SEMIS_EX_CESTA = "CTRL_SEMIS_EX_CESTA"
 _GROUP_ORDER = {"CENTRAL": 0, "SATELITE": 1, "ESTENDIDA": 2, "CONTROLE": 3}
+MVP2_IN_SAMPLE_CUTOFF = "2026-12-19"
+_PILAR_ORDER = ("P1", "P2", "P3", "P4", "P5", "P6")
+_FALS_ORDER = ("F1", "F2", "F3", "F4", "F5")
+_SIGNAL_ORDER = ("S1", "S2", "S3", "S4", "S5-E", "S5-S")
+_SEMIS_DIO_ORDER = ("NVDA", "AMD", "MU", "AVGO")
+_P44_ENTITIES = ("BIG4", "MSFT", "AMZN", "GOOGL", "META")
+_PPI_SERIES_CANDIDATES = ("PCU335311335311", "PCU3353113353111", "WPU1174")
 
 
 def open_readonly_connection(db_path: Path | str = DEFAULT_DB_PATH) -> sqlite3.Connection:
@@ -512,6 +520,755 @@ def load_audit_diagnostics(db_path: Path | str = DEFAULT_DB_PATH) -> dict[str, A
         conn.close()
 
 
+def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (table_name,),
+    ).fetchone()
+    return row is not None
+
+
+def _table_columns(conn: sqlite3.Connection, table_name: str) -> set[str]:
+    if not _table_exists(conn, table_name):
+        return set()
+    rows = conn.execute(f"PRAGMA table_info({table_name})").fetchall()
+    return {str(r["name"]) for r in rows}
+
+
+def _quarter_sort_key(periodo: str) -> tuple[int, int, str]:
+    text = str(periodo or "").strip().upper()
+    if len(text) == 6 and text[:4].isdigit() and text[4] == "Q" and text[5].isdigit():
+        return (int(text[:4]), int(text[5]), text)
+    return (0, 0, text)
+
+
+def _canonical_manual_input_key(raw_item: str) -> tuple[str, str]:
+    """Normaliza etiquetas de ``inputs_faltantes`` para agrupar o checklist de ``manual_inputs.yaml``."""
+    low = raw_item.strip().lower()
+    if "receita_nuvem_trimestral" in low:
+        return (
+            "receita_nuvem_trimestral",
+            "Preencher receita trimestral de nuvem (AMZN/AWS, MSFT proxy, GOOGL Cloud) para calcular P4.2 (E_L) e destravar F1, P4 e S1.",
+        )
+    if "rpo_backlog_trimestral" in low:
+        return (
+            "rpo_backlog_trimestral (AMZN)",
+            "Preencher RPO/backlog trimestral de nuvem da AMZN (AWS) para fechar quórum de P3.1, F2 e P3.",
+        )
+    if "tsmc_receita_mensal" in low:
+        return (
+            "tsmc_receita_mensal",
+            "Preencher receita mensal da TSMC em TWD (convertida via FRED DEXTAUS) para ativar P2.2, P2 e fechar o braço TSMC de F5.",
+        )
+    if "arr_ciberseguranca" in low:
+        return (
+            "arr_ciberseguranca (CRWD, PANW)",
+            "Preencher ARR trimestral de CRWD e NGS ARR de PANW (releases oficiais) para destravar P5.2 e o semáforo P5.",
+        )
+    if "p1_benchmarks" in low:
+        return (
+            "p1_benchmarks (P1.1, P1.2, P1.3)",
+            "Preencher benchmarks P1 (horizonte METR/Epoch, preço de inferência a capacidade constante e custo por tarefa) para destravar P1.",
+        )
+    if "p6_ifr_robotica" in low:
+        return (
+            "p6_ifr_robotica (P6.1)",
+            "Preencher >= 2 anos de instalações anuais IFR World Robotics para destravar o semáforo satélite P6.",
+        )
+    if "estrangeiros" in low or "tsm" in low or "asml" in low:
+        return (
+            "estrangeiros_trimestral (TSM, ASML, ASX)",
+            "Preencher os 3 campos trimestrais dos emissores estrangeiros IFRS (Receita, Lucro Bruto, CAPEX) para completar o universo de Share_jusante.",
+        )
+    return (
+        raw_item.strip(),
+        f"Preencher ou atualizar `{raw_item.strip()}` em `manual_inputs.yaml` (ou base local) para concluir cobertura.",
+    )
+
+
+def _build_manual_inputs_checklist(
+    pilares: Sequence[dict[str, Any]],
+    falseabilidade: Sequence[dict[str, Any]],
+    sinais: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    grouped: dict[str, dict[str, Any]] = {}
+
+    def _register(raw_inputs: Sequence[str], code: str, kind: str) -> None:
+        for raw in raw_inputs:
+            if not raw or not str(raw).strip():
+                continue
+            key, desc = _canonical_manual_input_key(str(raw))
+            entry = grouped.setdefault(
+                key,
+                {
+                    "input_key": key,
+                    "descricao": desc,
+                    "itens_bloqueados": [],
+                    "_rank": 3,
+                },
+            )
+            if code not in entry["itens_bloqueados"]:
+                entry["itens_bloqueados"].append(code)
+            if kind == "F_CENTRAL":
+                entry["_rank"] = min(entry["_rank"], 0)
+            elif kind in ("F_PERIF", "SINAL"):
+                entry["_rank"] = min(entry["_rank"], 1)
+            else:
+                entry["_rank"] = min(entry["_rank"], 2)
+
+    for f in falseabilidade:
+        if f.get("estado") == "INCOMPLETO" or int(f.get("cobertura_ok", 1)) == 0:
+            cid = str(f["condicao_id"])
+            kind = "F_CENTRAL" if cid in ("F1", "F2", "F3") else "F_PERIF"
+            _register(f.get("inputs_faltantes") or [], cid, kind)
+
+    for s in sinais:
+        if s.get("estado") == "INCOMPLETO" or int(s.get("cobertura_ok", 1)) == 0:
+            _register(s.get("inputs_faltantes") or [], str(s["codigo"]), "SINAL")
+
+    for p in pilares:
+        if p.get("estado") == "INCOMPLETO" or int(p.get("cobertura_ok", 1)) == 0:
+            _register(p.get("inputs_faltantes") or [], str(p["pilar_id"]), "PILAR")
+
+    rank_labels = {
+        0: "P0 · Destrava Tese Central",
+        1: "P1 · Destrava F4/F5 e Sinais",
+        2: "P2 · Destrava Semáforos",
+    }
+    ordered = sorted(
+        grouped.values(),
+        key=lambda item: (item["_rank"], -len(item["itens_bloqueados"]), item["input_key"]),
+    )
+    out: list[dict[str, Any]] = []
+    for item in ordered:
+        out.append(
+            {
+                "input_key": item["input_key"],
+                "prioridade": rank_labels.get(item["_rank"], "P2 · Destrava Semáforos"),
+                "prioridade_ordem": int(item["_rank"]),
+                "itens_bloqueados": item["itens_bloqueados"],
+                "descricao": item["descricao"],
+            }
+        )
+    return out
+
+
+def _empty_mvp2_scorecard() -> dict[str, Any]:
+    return {
+        "has_data": False,
+        "available_data_refs": [],
+        "data_ref": None,
+        "periodo_referencia": None,
+        "in_sample": 1,
+        "in_sample_label": "IN-SAMPLE",
+        "versao_tese": "thesis-v1",
+        "calculado_em": None,
+        "tese_geral": None,
+        "pilares": [],
+        "falseabilidade": [],
+        "sinais": [],
+        "counts": {
+            "pilares_total": 0,
+            "pilares_completos": 0,
+            "pilares_incompletos": 0,
+            "regras_f_total": 0,
+            "regras_f_ativadas": 0,
+            "regras_f_alerta": 0,
+            "regras_f_ativas": 0,
+            "regras_f_completas": 0,
+            "sinais_total": 0,
+            "sinais_ativos": 0,
+            "sinais_disparados": 0,
+            "sinais_alerta": 0,
+            "sinais_completos": 0,
+        },
+        "manual_inputs_checklist": [],
+    }
+
+
+def load_mvp2_scorecard(
+    db_path: Path | str = DEFAULT_DB_PATH,
+    data_ref: str | None = None,
+) -> dict[str, Any]:
+    """Lê em modo somente leitura o último snapshot (ou ``data_ref`` escolhido) do motor MVP 2.
+
+    Retorna ``pilares_semaforo`` (P1–P6), ``falseabilidade_estado`` (F1–F5 + ``TESE_GERAL``),
+    ``sinais_compostos_estado`` (S1–S5 incluindo ``S5-E`` e ``S5-S``) com JSONs já parseados,
+    contagens rápidas e checklist priorizado de ``manual_inputs.yaml``.
+    """
+    conn = open_readonly_connection(db_path)
+    try:
+        has_pilares_tbl = _table_exists(conn, "pilares_semaforo")
+        fals_cols = _table_columns(conn, "falseabilidade_estado")
+        sig_cols = _table_columns(conn, "sinais_compostos_estado")
+
+        if not has_pilares_tbl and not fals_cols and not sig_cols:
+            return _empty_mvp2_scorecard()
+
+        # Coleta datas de avaliação disponíveis (ordem decrescente)
+        refs_set: set[str] = set()
+        if has_pilares_tbl:
+            for r in conn.execute(
+                "SELECT DISTINCT data_ref FROM pilares_semaforo WHERE data_ref IS NOT NULL AND data_ref != ''"
+            ).fetchall():
+                refs_set.add(str(r["data_ref"])[:10])
+        if "data_ref" in fals_cols:
+            for r in conn.execute(
+                "SELECT DISTINCT data_ref FROM falseabilidade_estado WHERE data_ref IS NOT NULL AND data_ref != ''"
+            ).fetchall():
+                refs_set.add(str(r["data_ref"])[:10])
+        if "data_ref" in sig_cols:
+            for r in conn.execute(
+                "SELECT DISTINCT data_ref FROM sinais_compostos_estado WHERE data_ref IS NOT NULL AND data_ref != ''"
+            ).fetchall():
+                refs_set.add(str(r["data_ref"])[:10])
+
+        available_refs = sorted(refs_set, reverse=True)
+        selected_ref: str | None
+        if data_ref is not None and str(data_ref).strip():
+            selected_ref = str(data_ref).strip()[:10]
+        else:
+            selected_ref = available_refs[0] if available_refs else None
+
+        # 1. Semáforos dos 6 Pilares (P1..P6)
+        pilares_by_id: dict[str, dict[str, Any]] = {}
+        if has_pilares_tbl:
+            if selected_ref is not None:
+                p_rows = conn.execute(
+                    """
+                    SELECT pilar_id, periodo_referencia, data_ref, estado, cobertura_ok,
+                           in_sample, detalhes_json, calculado_em, id
+                    FROM pilares_semaforo
+                    WHERE SUBSTR(data_ref, 1, 10) = ?
+                    ORDER BY periodo_referencia DESC, calculado_em DESC, id DESC
+                    """,
+                    (selected_ref,),
+                ).fetchall()
+            else:
+                p_rows = conn.execute(
+                    """
+                    SELECT pilar_id, periodo_referencia, data_ref, estado, cobertura_ok,
+                           in_sample, detalhes_json, calculado_em, id
+                    FROM pilares_semaforo
+                    ORDER BY data_ref DESC, periodo_referencia DESC, calculado_em DESC, id DESC
+                    """
+                ).fetchall()
+            for r in p_rows:
+                pid = str(r["pilar_id"]).upper()
+                if pid in pilares_by_id:
+                    continue
+                det = _safe_json_loads(r["detalhes_json"])
+                missing_list = [str(x) for x in (det.get("inputs_faltantes") or [])]
+                pilares_by_id[pid] = {
+                    "pilar_id": pid,
+                    "periodo_referencia": str(r["periodo_referencia"]),
+                    "data_ref": str(r["data_ref"])[:10] if r["data_ref"] else None,
+                    "estado": str(r["estado"]),
+                    "cobertura_ok": int(r["cobertura_ok"]),
+                    "in_sample": int(r["in_sample"]),
+                    "detalhes": det,
+                    "inputs_faltantes": missing_list,
+                    "calculado_em": str(r["calculado_em"]) if r["calculado_em"] else None,
+                }
+
+        # 2. Falseabilidade (F1..F5 + TESE_GERAL)
+        fals_by_id: dict[str, dict[str, Any]] = {}
+        if fals_cols:
+            has_f_dataref = "data_ref" in fals_cols
+            has_f_detalhes = "detalhes_json" in fals_cols
+            det_col_expr = "COALESCE(NULLIF(detalhes_json, ''), evidencia_json)" if has_f_detalhes else "evidencia_json"
+            dataref_col_expr = "data_ref" if has_f_dataref else "NULL AS data_ref"
+
+            if selected_ref is not None and has_f_dataref:
+                f_rows = conn.execute(
+                    f"""
+                    SELECT condicao_id, periodo_referencia, {dataref_col_expr}, estado,
+                           trimestres_consecutivos, cobertura_ok, in_sample,
+                           {det_col_expr} AS payload_json, versao_tese, calculado_em, id
+                    FROM falseabilidade_estado
+                    WHERE SUBSTR(COALESCE(data_ref, ''), 1, 10) = ?
+                    ORDER BY periodo_referencia DESC, calculado_em DESC, id DESC
+                    """,
+                    (selected_ref,),
+                ).fetchall()
+            else:
+                f_rows = conn.execute(
+                    f"""
+                    SELECT condicao_id, periodo_referencia, {dataref_col_expr}, estado,
+                           trimestres_consecutivos, cobertura_ok, in_sample,
+                           {det_col_expr} AS payload_json, versao_tese, calculado_em, id
+                    FROM falseabilidade_estado
+                    ORDER BY periodo_referencia DESC, calculado_em DESC, id DESC
+                    """
+                ).fetchall()
+
+            for r in f_rows:
+                cid = str(r["condicao_id"]).upper()
+                if cid in fals_by_id:
+                    continue
+                det = _safe_json_loads(r["payload_json"])
+                missing_list = [str(x) for x in (det.get("inputs_faltantes") or [])]
+                fals_by_id[cid] = {
+                    "condicao_id": cid,
+                    "periodo_referencia": str(r["periodo_referencia"]),
+                    "data_ref": str(r["data_ref"])[:10] if r["data_ref"] else None,
+                    "estado": str(r["estado"]),
+                    "trimestres_consecutivos": (
+                        int(r["trimestres_consecutivos"])
+                        if r["trimestres_consecutivos"] is not None
+                        else None
+                    ),
+                    "cobertura_ok": int(r["cobertura_ok"]),
+                    "in_sample": int(r["in_sample"]),
+                    "detalhes": det,
+                    "inputs_faltantes": missing_list,
+                    "versao_tese": str(r["versao_tese"]) if r["versao_tese"] else "thesis-v1",
+                    "calculado_em": str(r["calculado_em"]) if r["calculado_em"] else None,
+                }
+
+        # 3. Sinais Compostos (S1..S5, incluindo S5-E e S5-S)
+        sinais_by_code: dict[str, dict[str, Any]] = {}
+        if sig_cols:
+            has_s_dataref = "data_ref" in sig_cols
+            has_s_evidencias = "evidencias_json" in sig_cols
+            has_s_persist = "persistencia_obs" in sig_cols
+            ev_col_expr = (
+                "COALESCE(NULLIF(evidencias_json, ''), evidencia_json)"
+                if has_s_evidencias
+                else "evidencia_json"
+            )
+            pers_col_expr = (
+                "COALESCE(persistencia_obs, observacoes_persistentes)"
+                if has_s_persist
+                else "observacoes_persistentes"
+            )
+            dataref_col_expr = "data_ref" if has_s_dataref else "NULL AS data_ref"
+
+            if selected_ref is not None and has_s_dataref:
+                s_rows = conn.execute(
+                    f"""
+                    SELECT sinal_id, variante, periodo_referencia, {dataref_col_expr}, estado,
+                           familias_convergentes, {pers_col_expr} AS persistencia_obs,
+                           cobertura_ok, n_amostra, ic_inferior, ic_superior, in_sample,
+                           {ev_col_expr} AS payload_json, calculado_em, id
+                    FROM sinais_compostos_estado
+                    WHERE SUBSTR(COALESCE(data_ref, ''), 1, 10) = ?
+                    ORDER BY periodo_referencia DESC, calculado_em DESC, id DESC
+                    """,
+                    (selected_ref,),
+                ).fetchall()
+            else:
+                s_rows = conn.execute(
+                    f"""
+                    SELECT sinal_id, variante, periodo_referencia, {dataref_col_expr}, estado,
+                           familias_convergentes, {pers_col_expr} AS persistencia_obs,
+                           cobertura_ok, n_amostra, ic_inferior, ic_superior, in_sample,
+                           {ev_col_expr} AS payload_json, calculado_em, id
+                    FROM sinais_compostos_estado
+                    ORDER BY periodo_referencia DESC, calculado_em DESC, id DESC
+                    """
+                ).fetchall()
+
+            for r in s_rows:
+                sid = str(r["sinal_id"]).upper()
+                var = str(r["variante"]).upper().strip() if r["variante"] else ""
+                code = f"{sid}-{var}" if var else sid
+                if code in sinais_by_code:
+                    continue
+                ev = _safe_json_loads(r["payload_json"])
+                missing_list = [str(x) for x in (ev.get("inputs_faltantes") or [])]
+                sinais_by_code[code] = {
+                    "sinal_id": sid,
+                    "variante": var or None,
+                    "codigo": code,
+                    "periodo_referencia": str(r["periodo_referencia"]),
+                    "data_ref": str(r["data_ref"])[:10] if r["data_ref"] else None,
+                    "estado": str(r["estado"]),
+                    "familias_convergentes": int(r["familias_convergentes"] or 0),
+                    "persistencia_obs": int(r["persistencia_obs"] or 0),
+                    "cobertura_ok": int(r["cobertura_ok"]),
+                    "n_amostra": int(r["n_amostra"]) if r["n_amostra"] is not None else None,
+                    "ic_inferior": float(r["ic_inferior"]) if r["ic_inferior"] is not None else None,
+                    "ic_superior": float(r["ic_superior"]) if r["ic_superior"] is not None else None,
+                    "in_sample": int(r["in_sample"]),
+                    "evidencias": ev,
+                    "inputs_faltantes": missing_list,
+                    "calculado_em": str(r["calculado_em"]) if r["calculado_em"] else None,
+                }
+
+        pilares_list = [pilares_by_id[p] for p in _PILAR_ORDER if p in pilares_by_id]
+        fals_list = [fals_by_id[f] for f in _FALS_ORDER if f in fals_by_id]
+        tese_geral = fals_by_id.get("TESE_GERAL")
+        sinais_list = [sinais_by_code[s] for s in _SIGNAL_ORDER if s in sinais_by_code]
+        for extra_code in sorted(sinais_by_code):
+            if extra_code not in _SIGNAL_ORDER:
+                sinais_list.append(sinais_by_code[extra_code])
+
+        has_data = bool(pilares_list or fals_list or tese_geral or sinais_list)
+        if not has_data:
+            empty = _empty_mvp2_scorecard()
+            empty["available_data_refs"] = available_refs
+            return empty
+
+        sample_record = tese_geral or (fals_list[0] if fals_list else (pilares_list[0] if pilares_list else sinais_list[0]))
+        resolved_ref = selected_ref or sample_record.get("data_ref")
+        resolved_periodo = sample_record.get("periodo_referencia")
+        in_sample_flag = int(sample_record.get("in_sample", 1))
+        if resolved_ref and sample_record.get("in_sample") is None:
+            in_sample_flag = 1 if resolved_ref <= MVP2_IN_SAMPLE_CUTOFF else 0
+        versao_tese = (
+            tese_geral.get("versao_tese")
+            if tese_geral
+            else (fals_list[0].get("versao_tese") if fals_list else "thesis-v1")
+        )
+        calculado_candidates = [
+            rec.get("calculado_em")
+            for rec in ([tese_geral] if tese_geral else []) + pilares_list + fals_list + sinais_list
+            if rec.get("calculado_em")
+        ]
+        calculado_em = max(calculado_candidates) if calculado_candidates else None
+
+        regras_ativadas = sum(1 for f in fals_list if f["estado"] in ("ATIVADA", "SATISFEITA"))
+        regras_alerta = sum(1 for f in fals_list if f["estado"] == "ALERTA")
+        sinais_disparados = sum(1 for s in sinais_list if s["estado"] == "DISPARADO")
+        sinais_alerta = sum(1 for s in sinais_list if s["estado"] == "ALERTA")
+        sinais_ativos = sum(
+            1
+            for s in sinais_list
+            if s["estado"] in ("DISPARADO", "ALERTA", "CANDIDATO")
+            or str(s["estado"]).startswith("CANDIDATO_")
+        )
+
+        counts = {
+            "pilares_total": len(pilares_list),
+            "pilares_completos": sum(1 for p in pilares_list if p["cobertura_ok"] == 1),
+            "pilares_incompletos": sum(1 for p in pilares_list if p["cobertura_ok"] == 0),
+            "regras_f_total": len(fals_list),
+            "regras_f_ativadas": regras_ativadas,
+            "regras_f_alerta": regras_alerta,
+            "regras_f_ativas": regras_ativadas + regras_alerta,
+            "regras_f_completas": sum(1 for f in fals_list if f["cobertura_ok"] == 1),
+            "sinais_total": len(sinais_list),
+            "sinais_ativos": sinais_ativos,
+            "sinais_disparados": sinais_disparados,
+            "sinais_alerta": sinais_alerta,
+            "sinais_completos": sum(1 for s in sinais_list if s["cobertura_ok"] == 1),
+        }
+
+        checklist = _build_manual_inputs_checklist(pilares_list, fals_list, sinais_list)
+
+        return {
+            "has_data": True,
+            "available_data_refs": available_refs,
+            "data_ref": resolved_ref,
+            "periodo_referencia": resolved_periodo,
+            "in_sample": in_sample_flag,
+            "in_sample_label": "IN-SAMPLE" if in_sample_flag == 1 else "PROSPECTIVO",
+            "versao_tese": versao_tese or "thesis-v1",
+            "calculado_em": calculado_em,
+            "tese_geral": tese_geral,
+            "pilares": pilares_list,
+            "falseabilidade": fals_list,
+            "sinais": sinais_list,
+            "counts": counts,
+            "manual_inputs_checklist": checklist,
+        }
+    finally:
+        conn.close()
+
+
+def _dedup_latest_kpi_rows(rows: Sequence[sqlite3.Row]) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """Mantém apenas a observação mais recente por ``(kpi_id, entidade, periodo)``."""
+    out: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for r in rows:
+        key = (str(r["kpi_id"]), str(r["entidade"]).upper(), str(r["periodo"]))
+        if key not in out:
+            out[key] = dict(r)
+    return out
+
+
+def load_mvp2_series(db_path: Path | str = DEFAULT_DB_PATH) -> dict[str, pd.DataFrame]:
+    """Lê séries históricas de auditoria do MVP 2 em ``kpi_valores`` e ``macro_series`` (read-only).
+
+    Retorna dicionário de DataFrames:
+    - ``dio``: ``DIO_TTM`` e ``DIO_TTM_YoY`` de ``NVDA``, ``AMD``, ``MU``, ``AVGO``;
+    - ``p4_4``: Emissão Líquida de Dívida / ``CAPEX_total_TTM`` dos Big4 e consolidado;
+    - ``ppi``: ``PPI_TRANSFORMADORES`` (``PCU335311335311``, nível e YoY mensal);
+    - ``share_jusante``: evolução trimestral de ``SHARE_JUSANTE`` (``GrossProfit_TTM``);
+    - ``p3_2``: mediana YoY (``P3.2_G_YOY``) e aceleração ``a(t)`` (``P3.2``) de ``SW_USAGE_BASED``.
+    """
+    dio_cols = ["periodo", "entidade", "dio_ttm", "dio_ttm_yoy", "dio_ttm_yoy_dias", "cobertura_ok", "in_sample"]
+    p44_cols = ["periodo", "entidade", "p4_4", "divida_liquida_ttm", "capex_total_ttm", "cobertura_ok", "in_sample"]
+    ppi_cols = ["mes", "serie_id", "nivel", "yoy", "cobertura_ok", "in_sample"]
+    share_cols = [
+        "periodo",
+        "share_jusante",
+        "share_jusante_constante_t",
+        "delta_share_qoq",
+        "gp_jusante_ttm",
+        "gp_montante_ttm",
+        "n_universo_constante",
+        "cobertura_ok",
+        "in_sample",
+        "nota_estrangeiros",
+    ]
+    p32_cols = ["periodo", "g_yoy_mediana", "aceleracao_a_t", "aceleracao_pp", "cobertura_ok", "in_sample"]
+
+    conn = open_readonly_connection(db_path)
+    try:
+        has_kpi = _table_exists(conn, "kpi_valores")
+        has_macro = _table_exists(conn, "macro_series")
+
+        kpi_latest: dict[tuple[str, str, str], dict[str, Any]] = {}
+        if has_kpi:
+            kpi_rows = conn.execute(
+                """
+                SELECT kpi_id, entidade, periodo, valor, valor_is_na, cobertura_ok,
+                       in_sample, metadados_json, calculado_em, id
+                FROM kpi_valores
+                WHERE kpi_id IN (
+                    'P2.4', 'P2.4_YOY', 'P4.4', 'PPI_TRANSFORMADORES_YoY',
+                    'SHARE_JUSANTE', 'P3.2_G_YOY', 'P3.2'
+                )
+                ORDER BY calculado_em DESC, id DESC
+                """
+            ).fetchall()
+            kpi_latest = _dedup_latest_kpi_rows(kpi_rows)
+
+        # 1. DIO_TTM e DIO_TTM_YoY (NVDA, AMD, MU, AVGO)
+        dio_records: list[dict[str, Any]] = []
+        dio_periods_entities: set[tuple[str, str]] = set()
+        for (kid, ent, per) in kpi_latest:
+            if kid in ("P2.4", "P2.4_YOY") and ent in _SEMIS_DIO_ORDER:
+                dio_periods_entities.add((per, ent))
+
+        for per, ent in sorted(
+            dio_periods_entities,
+            key=lambda x: (_quarter_sort_key(x[0]), _SEMIS_DIO_ORDER.index(x[1])),
+        ):
+            r_dio = kpi_latest.get(("P2.4", ent, per))
+            r_yoy = kpi_latest.get(("P2.4_YOY", ent, per))
+            meta = _safe_json_loads(r_dio["metadados_json"]) if r_dio else {}
+            dio_val = (
+                float(r_dio["valor"])
+                if (r_dio and r_dio["valor"] is not None and int(r_dio["valor_is_na"] or 0) == 0)
+                else None
+            )
+            yoy_val = (
+                float(r_yoy["valor"])
+                if (r_yoy and r_yoy["valor"] is not None and int(r_yoy["valor_is_na"] or 0) == 0)
+                else (float(meta["dio_ttm_yoy"]) if meta.get("dio_ttm_yoy") is not None else None)
+            )
+            dias_val = float(meta["dio_ttm_yoy_dias"]) if meta.get("dio_ttm_yoy_dias") is not None else None
+            ref_row = r_dio or r_yoy
+            dio_records.append(
+                {
+                    "periodo": per,
+                    "entidade": ent,
+                    "dio_ttm": dio_val,
+                    "dio_ttm_yoy": yoy_val,
+                    "dio_ttm_yoy_dias": dias_val,
+                    "cobertura_ok": int(ref_row["cobertura_ok"]) if ref_row else 0,
+                    "in_sample": int(ref_row["in_sample"]) if ref_row else 1,
+                }
+            )
+        dio_df = pd.DataFrame(dio_records, columns=dio_cols) if dio_records else pd.DataFrame(columns=dio_cols)
+
+        # 2. P4.4 (Big4 consolidado + individuais)
+        p44_records: list[dict[str, Any]] = []
+        p44_keys = [
+            (per, ent)
+            for (kid, ent, per) in kpi_latest
+            if kid == "P4.4" and ent in _P44_ENTITIES
+        ]
+        for per, ent in sorted(
+            p44_keys,
+            key=lambda x: (_quarter_sort_key(x[0]), _P44_ENTITIES.index(x[1])),
+        ):
+            rec = kpi_latest[("P4.4", ent, per)]
+            if rec["valor"] is None or int(rec["valor_is_na"] or 0) == 1:
+                continue
+            meta = _safe_json_loads(rec["metadados_json"])
+            p44_records.append(
+                {
+                    "periodo": per,
+                    "entidade": ent,
+                    "p4_4": float(rec["valor"]),
+                    "divida_liquida_ttm": (
+                        float(meta["divida_liquida_ttm"])
+                        if meta.get("divida_liquida_ttm") is not None
+                        else None
+                    ),
+                    "capex_total_ttm": (
+                        float(meta["capex_total_ttm"])
+                        if meta.get("capex_total_ttm") is not None
+                        else None
+                    ),
+                    "cobertura_ok": int(rec["cobertura_ok"]),
+                    "in_sample": int(rec["in_sample"]),
+                }
+            )
+        p44_df = pd.DataFrame(p44_records, columns=p44_cols) if p44_records else pd.DataFrame(columns=p44_cols)
+
+        # 3. PPI_TRANSFORMADORES (nível de macro_series + YoY de kpi_valores ou derivado)
+        ppi_records: list[dict[str, Any]] = []
+        chosen_serie: str | None = None
+        level_by_month: dict[str, float] = {}
+        if has_macro:
+            for cand in _PPI_SERIES_CANDIDATES:
+                m_rows = conn.execute(
+                    """
+                    SELECT SUBSTR(data_obs, 1, 7) AS mes, valor, coletado_em, id
+                    FROM macro_series
+                    WHERE UPPER(serie_id) = ?
+                    ORDER BY data_obs ASC, coletado_em DESC, id DESC
+                    """,
+                    (cand,),
+                ).fetchall()
+                if m_rows:
+                    chosen_serie = cand
+                    for mr in m_rows:
+                        ym = str(mr["mes"])
+                        if ym not in level_by_month and mr["valor"] is not None:
+                            level_by_month[ym] = float(mr["valor"])
+                    break
+
+        ppi_yoy_by_month: dict[str, dict[str, Any]] = {}
+        for (kid, ent, per), rec in kpi_latest.items():
+            if kid != "PPI_TRANSFORMADORES_YoY":
+                continue
+            if chosen_serie is None and ent in _PPI_SERIES_CANDIDATES:
+                chosen_serie = ent
+            if rec["valor"] is not None and int(rec["valor_is_na"] or 0) == 0 and len(per) == 7:
+                ppi_yoy_by_month[per] = rec
+
+        all_ppi_months = sorted(set(level_by_month.keys()) | set(ppi_yoy_by_month.keys()))
+        for ym in all_ppi_months:
+            lvl = level_by_month.get(ym)
+            yrec = ppi_yoy_by_month.get(ym)
+            yoy_val: float | None = float(yrec["valor"]) if yrec is not None else None
+            if yoy_val is None and lvl is not None and len(ym) == 7 and ym[:4].isdigit():
+                prev_ym = f"{int(ym[:4]) - 1:04d}{ym[4:]}"
+                prev_lvl = level_by_month.get(prev_ym)
+                if prev_lvl is not None and prev_lvl > 0:
+                    yoy_val = round((lvl / prev_lvl) - 1.0, 6)
+            ppi_records.append(
+                {
+                    "mes": ym,
+                    "serie_id": chosen_serie or _PPI_SERIES_CANDIDATES[0],
+                    "nivel": lvl,
+                    "yoy": yoy_val,
+                    "cobertura_ok": int(yrec["cobertura_ok"]) if yrec is not None else (1 if lvl is not None else 0),
+                    "in_sample": int(yrec["in_sample"]) if yrec is not None else (1 if ym <= MVP2_IN_SAMPLE_CUTOFF[:7] else 0),
+                }
+            )
+        ppi_df = pd.DataFrame(ppi_records, columns=ppi_cols) if ppi_records else pd.DataFrame(columns=ppi_cols)
+
+        # 4. SHARE_JUSANTE (GrossProfit_TTM)
+        share_records: list[dict[str, Any]] = []
+        share_periods = sorted(
+            [per for (kid, _ent, per) in kpi_latest if kid == "SHARE_JUSANTE"],
+            key=_quarter_sort_key,
+        )
+        for per in share_periods:
+            rec = next(
+                (
+                    val
+                    for (kid, _ent, p), val in kpi_latest.items()
+                    if kid == "SHARE_JUSANTE" and p == per
+                ),
+                None,
+            )
+            if rec is None or rec["valor"] is None or int(rec["valor_is_na"] or 0) == 1:
+                continue
+            meta = _safe_json_loads(rec["metadados_json"])
+            share_records.append(
+                {
+                    "periodo": per,
+                    "share_jusante": float(rec["valor"]),
+                    "share_jusante_constante_t": (
+                        float(meta["share_jusante_constante_t"])
+                        if meta.get("share_jusante_constante_t") is not None
+                        else None
+                    ),
+                    "delta_share_qoq": (
+                        float(meta["delta_share_qoq"])
+                        if meta.get("delta_share_qoq") is not None
+                        else None
+                    ),
+                    "gp_jusante_ttm": (
+                        float(meta["gp_jusante_ttm"])
+                        if meta.get("gp_jusante_ttm") is not None
+                        else None
+                    ),
+                    "gp_montante_ttm": (
+                        float(meta["gp_montante_ttm"])
+                        if meta.get("gp_montante_ttm") is not None
+                        else None
+                    ),
+                    "n_universo_constante": (
+                        int(meta["n_universo_constante"])
+                        if meta.get("n_universo_constante") is not None
+                        else None
+                    ),
+                    "cobertura_ok": int(rec["cobertura_ok"]),
+                    "in_sample": int(rec["in_sample"]),
+                    "nota_estrangeiros": str(meta.get("nota_estrangeiros") or ""),
+                }
+            )
+        share_df = (
+            pd.DataFrame(share_records, columns=share_cols)
+            if share_records
+            else pd.DataFrame(columns=share_cols)
+        )
+
+        # 5. P3.2 (mediana YoY e aceleração a(t))
+        p32_records: list[dict[str, Any]] = []
+        p32_periods = sorted(
+            {
+                per
+                for (kid, ent, per) in kpi_latest
+                if kid in ("P3.2_G_YOY", "P3.2") and ent == "SW_USAGE_BASED"
+            },
+            key=_quarter_sort_key,
+        )
+        for per in p32_periods:
+            r_g = kpi_latest.get(("P3.2_G_YOY", "SW_USAGE_BASED", per))
+            r_a = kpi_latest.get(("P3.2", "SW_USAGE_BASED", per))
+            g_val = (
+                float(r_g["valor"])
+                if (r_g and r_g["valor"] is not None and int(r_g["valor_is_na"] or 0) == 0)
+                else None
+            )
+            a_val = (
+                float(r_a["valor"])
+                if (r_a and r_a["valor"] is not None and int(r_a["valor_is_na"] or 0) == 0)
+                else None
+            )
+            ref_r = r_a or r_g
+            p32_records.append(
+                {
+                    "periodo": per,
+                    "g_yoy_mediana": g_val,
+                    "aceleracao_a_t": a_val,
+                    "aceleracao_pp": round(a_val * 100.0, 2) if a_val is not None else None,
+                    "cobertura_ok": int(ref_r["cobertura_ok"]) if ref_r else 0,
+                    "in_sample": int(ref_r["in_sample"]) if ref_r else 1,
+                }
+            )
+        p32_df = pd.DataFrame(p32_records, columns=p32_cols) if p32_records else pd.DataFrame(columns=p32_cols)
+
+        return {
+            "dio": dio_df,
+            "p4_4": p44_df,
+            "ppi": ppi_df,
+            "share_jusante": share_df,
+            "p3_2": p32_df,
+        }
+    finally:
+        conn.close()
+
+
 def load_terminal_snapshot(
     db_path: Path | str = DEFAULT_DB_PATH,
     *,
@@ -526,4 +1283,5 @@ def load_terminal_snapshot(
         "baskets_summary": load_baskets_summary_and_rs(db_path),
         "hyperscalers_ttm": load_hyperscalers_ttm(db_path, min_periodo=min_periodo),
         "audit": load_audit_diagnostics(db_path),
+        "mvp2_scorecard": load_mvp2_scorecard(db_path),
     }

@@ -1,9 +1,11 @@
-"""AI Terminal — Interface minimalista do MVP 1 (somente leitura do SQLite local).
+"""AI Terminal — Interface somente leitura (MVP 1 + Motor Determinístico MVP 2).
 
 Regra rígida:
-- Lê exclusivamente ``data/ai_terminal.db`` (modo read-only) e nunca chama APIs externas ou LLM.
-- Organizado em 4 abas: Cestas (Base 100), Força Relativa, Hyperscalers (CAPEX & Caixa)
-  e Leitura & Glossário.
+- Lê exclusivamente ``data/ai_terminal.db`` (modo read-only, ``PRAGMA query_only = ON``),
+  nunca chama APIs externas nem LLM.
+- ``FCF_MARGIN`` permanece isolado na aba de Hyperscalers (somente exibição).
+- Organizado em 5 abas com guarda ``.open``: Scorecard & Tese, Cestas (Base 100),
+  Força Relativa, Hyperscalers (CAPEX & Caixa) e Leitura & Glossário.
 """
 
 from __future__ import annotations
@@ -39,10 +41,12 @@ from terminal.read_model import (  # noqa: E402
     load_baskets_summary_and_rs,
     load_db_status,
     load_hyperscalers_ttm,
+    load_mvp2_scorecard,
+    load_mvp2_series,
 )
 
 st.set_page_config(
-    page_title="AI Terminal — Monitoramento de tese (MVP 1)",
+    page_title="AI Terminal — Monitoramento de tese (MVP 2)",
     layout="wide",
 )
 
@@ -83,6 +87,129 @@ def cached_audit_diagnostics(db_str: str) -> dict[str, Any]:
     return load_audit_diagnostics(db_str)
 
 
+@st.cache_data(ttl=60, show_spinner=False)
+def cached_mvp2_scorecard(db_str: str, data_ref: str | None = None) -> dict[str, Any]:
+    return load_mvp2_scorecard(db_str, data_ref=data_ref)
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def cached_mvp2_series(db_str: str) -> dict[str, pd.DataFrame]:
+    return load_mvp2_series(db_str)
+
+
+def _badge_veredito(estado: str) -> str:
+    est = str(estado or "INCOMPLETO").upper()
+    if est in ("DE_PE", "SUSTENTADA"):
+        return f":green-badge[:material/check_circle: {est}]"
+    if est == "ATRASOU":
+        return f":orange-badge[:material/schedule: {est}]"
+    if est == "FALHOU":
+        return f":red-badge[:material/cancel: {est}]"
+    return f":gray-badge[:material/help_outline: {est}]"
+
+
+def _badge_pilar(estado: str) -> str:
+    est = str(estado or "INCOMPLETO").upper()
+    if est == "VERDE":
+        return ":green-badge[:material/check_circle: VERDE]"
+    if est == "AMARELO":
+        return ":orange-badge[:material/warning: AMARELO]"
+    if est == "VERMELHO":
+        return ":red-badge[:material/error: VERMELHO]"
+    return ":gray-badge[:material/help_outline: INCOMPLETO]"
+
+
+def _badge_rule_state(estado: str) -> str:
+    est = str(estado or "INCOMPLETO").upper()
+    if est in ("ATIVADA", "SATISFEITA", "DISPARADO"):
+        return f":red-badge[{est}]"
+    if est == "ALERTA":
+        return f":orange-badge[{est}]"
+    if est == "CANDIDATO" or est.startswith("CANDIDATO_"):
+        return f":blue-badge[{est}]"
+    if est == "NORMAL":
+        return ":green-badge[NORMAL]"
+    return f":gray-badge[{est}]"
+
+
+def _badge_in_sample(in_sample: int | None) -> str:
+    if in_sample == 0:
+        return ":blue-badge[:material/radar: PROSPECTIVO (fora da amostra)]"
+    return ":orange-badge[:material/history: IN-SAMPLE (pré-corte thesis-v1)]"
+
+
+def _fmt_pp(val: float | None) -> str:
+    if val is None or pd.isna(val):
+        return "N/A"
+    return f"{float(val) * 100.0:+.1f} p.p."
+
+
+def _format_pillar_kpis(pilar: dict[str, Any]) -> list[str]:
+    pid = str(pilar.get("pilar_id") or "")
+    det = pilar.get("detalhes") or {}
+    lines: list[str] = []
+
+    if pid == "P1":
+        n_reg = int(det.get("n_registros") or 0)
+        k_found = det.get("kpis_encontrados") or []
+        lines.append(f"Benchmarks manuais carregados: **{n_reg}** ({', '.join(k_found) if k_found else 'nenhum'}).")
+        if det.get("p1_1_subindo") is not None:
+            lines.append(f"P1.1 horizonte: **{'em alta' if det['p1_1_subindo'] else 'estagnado'}**")
+        if det.get("p1_2_caindo") is not None:
+            lines.append(f"P1.2 inferência: **{'em queda' if det['p1_2_caindo'] else 'sem queda'}**")
+    elif pid == "P2":
+        lines.append(
+            f"`P2.1` Big4 CAPEX/Rec: **{_fmt_pct(det.get('p2_1_big4_capex_rev'), signed=False)}** · "
+            f"CAPEX YoY: **{_fmt_pct(det.get('p2_1_big4_capex_yoy'))}**"
+        )
+        ppi_m = det.get("p2_3_ppi_mes") or "N/A"
+        lines.append(
+            f"`P2.3` PPI Transformadores YoY ({ppi_m}): **{_fmt_pct(det.get('p2_3_ppi_yoy_ultimo'))}**"
+        )
+        dio_c = det.get("p2_4_dio_crescentes")
+        lines.append(f"`P2.4` DIO_TTM crescentes: **{dio_c if dio_c is not None else 'N/A'}/4** · `F5`: **{det.get('f5_estado', 'N/A')}**")
+        if det.get("p2_2_tsmc_yoy_ultimo") is not None:
+            lines.append(f"`P2.2` TSMC mensal USD YoY: **{_fmt_pct(det.get('p2_2_tsmc_yoy_ultimo'))}**")
+    elif pid == "P3":
+        lines.append(
+            f"`P3.2` Usage-Based YoY: **{_fmt_pct(det.get('p3_2_g_yoy'))}** · "
+            f"Aceleração `a(t)`: **{_fmt_pp(det.get('p3_2_a_t'))}**"
+        )
+        now_d = det.get("p3_4_now") or {}
+        crm_d = det.get("p3_4_crm") or {}
+        if now_d or crm_d:
+            lines.append(
+                f"`P3.4` RPO YoY: NOW **{_fmt_pct(now_d.get('yoy'))}** · CRM **{_fmt_pct(crm_d.get('yoy'))}**"
+            )
+        lines.append(f"`F2`: **{det.get('f2_estado', 'N/A')}** · `F4`: **{det.get('f4_estado', 'N/A')}** (`P3.3` nunca trava)")
+    elif pid == "P4":
+        lines.append(
+            f"`P4.1` Big4 CAPEX/CFO: **{_fmt_ratio_x(det.get('p4_1_big4'))}** · "
+            f"`P4.4` Dívida/CAPEX: **{_fmt_pct(det.get('p4_4_big4'))}**"
+        )
+        lines.append(f"`F1`: **{det.get('f1_estado', 'N/A')}** · `F3`: **{det.get('f3_estado', 'N/A')}**")
+        lines.append("`FCF_MARGIN` isolado (somente exibição).")
+    elif pid == "P5":
+        p51 = det.get("p5_1_edgar") or {}
+        for tk in ("CRWD", "PANW"):
+            rec = p51.get(tk) or {}
+            lines.append(
+                f"`P5.1` {tk}: RPO YoY **{_fmt_pct(rec.get('rpo_yoy'))}** · "
+                f"Rec. YoY **{_fmt_pct(rec.get('rev_yoy'))}**"
+            )
+    elif pid == "P6":
+        if det.get("ifr_yoy") is not None:
+            lines.append(
+                f"`P6.1` IFR ({det.get('periodo_ultimo', 'N/A')}): **{_fmt_pct(det.get('ifr_yoy'))}**"
+            )
+        else:
+            lines.append(f"`P6.1` registros anuais IFR: **{int(det.get('n_registros_ifr') or 0)}**")
+        lines.append("Satélite · Camada A não alimenta pilar · Biotech `P6.3` adiada.")
+    else:
+        lines.append(str(det.get("motivo") or ""))
+    return lines
+
+
 def _fmt_pct(val: float | None, *, signed: bool = True) -> str:
     if val is None or pd.isna(val):
         return "N/A"
@@ -114,19 +241,21 @@ status = cached_status(db_key)
 
 # Cabeçalho compacto com metadados de atualização local
 with st.container(horizontal=True, vertical_alignment="center"):
-    st.title("AI Terminal — MVP 1", anchor=False)
+    st.title("AI Terminal — Monitoramento de Tese", anchor=False)
     st.caption(
         f"Base local read-only · Último pregão: **{status.get('ultimo_pregao') or 'N/A'}** · "
         f"Último filing SEC: **{status.get('ultimo_filed_edgar') or 'N/A'}**"
     )
 
 st.caption(
-    "Camada A (preço) é contexto descritivo e não alimenta estado de pilares. "
-    "Camada B (SEC EDGAR) usa trimestres calendarizados e TTM de 4 trimestres consecutivos."
+    "100% read-only sobre SQLite local (zero LLM, zero chamadas externas). "
+    "Camada A (preço) é contexto descritivo e não alimenta estado de pilares; "
+    "FCF Margin permanece isolado como somente exibição."
 )
 
-tab_cestas, tab_rs, tab_hyper, tab_leitura = st.tabs(
+tab_scorecard, tab_cestas, tab_rs, tab_hyper, tab_leitura = st.tabs(
     [
+        ":material/fact_check: Scorecard & Tese",
         ":material/show_chart: Cestas (Base 100)",
         ":material/compare_arrows: Força Relativa",
         ":material/account_balance: Hyperscalers (CAPEX & Caixa)",
@@ -137,7 +266,570 @@ tab_cestas, tab_rs, tab_hyper, tab_leitura = st.tabs(
 )
 
 # =============================================================================
-# ABA 1: CESTAS (BASE 100)
+# ABA 1: SCORECARD & TESE (MOTOR DETERMINÍSTICO MVP 2)
+# =============================================================================
+with tab_scorecard:
+    if tab_scorecard.open:
+        scorecard = cached_mvp2_scorecard(db_key)
+        available_refs = scorecard.get("available_data_refs") or []
+
+        if len(available_refs) > 1:
+            selected_ref = st.selectbox(
+                "Data de referência da avaliação (data_ref)",
+                options=available_refs,
+                index=0,
+                key="mvp2_data_ref_selector",
+                help="Selecione qual snapshot histórico do motor determinístico MVP 2 auditar.",
+            )
+            if selected_ref and selected_ref != scorecard.get("data_ref"):
+                scorecard = cached_mvp2_scorecard(db_key, str(selected_ref))
+
+        if not scorecard.get("has_data"):
+            st.warning(
+                "O motor determinístico MVP 2 ainda não possui resultados persistidos nesta base local. "
+                "Execute `python -m terminal.cli evaluate-mvp2 --db data/ai_terminal.db` para gerar "
+                "os semáforos P1–P6, regras F1–F5, sinais compostos S1–S5 e séries de evidência.",
+                title="Scorecard MVP 2 ainda não populado",
+            )
+        else:
+            # -----------------------------------------------------------------
+            # 1. TOPO — VEREDITO DA TESE & COBERTURA
+            # -----------------------------------------------------------------
+            tese_geral = scorecard.get("tese_geral") or {}
+            tese_det = tese_geral.get("detalhes") or {}
+            veredito_estado = str(tese_geral.get("estado") or "INCOMPLETO")
+            periodo_ref = scorecard.get("periodo_referencia") or "N/A"
+            data_ref_str = scorecard.get("data_ref") or "N/A"
+            in_sample_flag = int(scorecard.get("in_sample", 1))
+            in_sample_label = str(scorecard.get("in_sample_label") or "IN-SAMPLE")
+            versao_tese = str(scorecard.get("versao_tese") or "thesis-v1")
+            counts = scorecard.get("counts") or {}
+
+            with st.container(border=True):
+                with st.container(horizontal=True, vertical_alignment="center"):
+                    st.subheader("Veredito da Tese & Cobertura", anchor=False)
+                    st.markdown(f"{_badge_veredito(veredito_estado)} {_badge_in_sample(in_sample_flag)}")
+
+                st.caption(
+                    f"Período de referência: **{periodo_ref}** · `data_ref`: **{data_ref_str}** · "
+                    f"Contrato: **`{versao_tese}`** · "
+                    + (
+                        "Recorte `in_sample = 1` (`data_ref <= 2026-12-19`, pré-corte `thesis-v1`)."
+                        if in_sample_flag == 1
+                        else "Recorte `in_sample = 0` (`PROSPECTIVO`, fora da amostra)."
+                    )
+                )
+                if tese_det.get("motivo"):
+                    st.markdown(f"**Diagnóstico:** {tese_det['motivo']}")
+
+                with st.container(horizontal=True):
+                    st.metric(
+                        label="TESE_GERAL",
+                        value=veredito_estado,
+                        delta=in_sample_label,
+                        delta_color="off",
+                        border=True,
+                        help="Veredito agregado de falseabilidade: FALHOU (>=2 entre F1–F3), ATRASOU (F3/F4/F5 isolada), INCOMPLETO ou DE_PE.",
+                    )
+                    st.metric(
+                        label="Pilares completos",
+                        value=f"{counts.get('pilares_completos', 0)}/{counts.get('pilares_total', 6)}",
+                        delta=f"{counts.get('pilares_incompletos', 0)} aguardando manuais",
+                        delta_color="off",
+                        border=True,
+                        help="Semáforos P1–P6 com cobertura_ok = 1 (trava anti-falso-Verde ativa).",
+                    )
+                    st.metric(
+                        label="Regras F ativas",
+                        value=f"{counts.get('regras_f_ativas', 0)}/{counts.get('regras_f_total', 5)}",
+                        delta=f"{counts.get('regras_f_completas', 0)}/{counts.get('regras_f_total', 5)} cobertas",
+                        delta_color="off",
+                        border=True,
+                        help="Condições F1–F5 em estado ATIVADA ou ALERTA.",
+                    )
+                    st.metric(
+                        label="Sinais ativos",
+                        value=f"{counts.get('sinais_ativos', 0)}/{counts.get('sinais_total', 6)}",
+                        delta=f"{counts.get('sinais_disparados', 0)} disparado · {counts.get('sinais_alerta', 0)} alerta",
+                        delta_color="off",
+                        border=True,
+                        help="Sinais compostos S1–S5 (incl. S5-E e S5-S) em DISPARADO, ALERTA ou CANDIDATO.",
+                    )
+
+            # -----------------------------------------------------------------
+            # 2. GRID DE SEMÁFOROS DOS 6 PILARES (P1 a P6) — 3x2
+            # -----------------------------------------------------------------
+            st.subheader("Semáforos dos 6 Pilares (P1–P6)", anchor=False)
+            st.caption(
+                "Camada A nunca alimenta o estado de nenhum pilar. "
+                "Trava anti-falso-Verde: pilares com `cobertura_ok = 0` permanecem `INCOMPLETO` com indicação do campo faltante."
+            )
+            pilares_list = scorecard.get("pilares") or []
+            if pilares_list:
+                for row_start in range(0, len(pilares_list), 3):
+                    row_slice = pilares_list[row_start : row_start + 3]
+                    cols = st.columns(3)
+                    for idx_col, pilar in enumerate(row_slice):
+                        det = pilar.get("detalhes") or {}
+                        p_nome = str(det.get("nome") or pilar["pilar_id"])
+                        missing_fields = pilar.get("inputs_faltantes") or []
+                        with cols[idx_col]:
+                            with st.container(border=True, height="stretch"):
+                                st.markdown(f"**{pilar['pilar_id']} — {p_nome}**")
+                                st.markdown(_badge_pilar(pilar["estado"]))
+                                for kpi_line in _format_pillar_kpis(pilar):
+                                    st.markdown(f"- {kpi_line}")
+                                if int(pilar.get("cobertura_ok", 0)) == 0:
+                                    missing_str = ", ".join(f"`{m}`" for m in missing_fields) if missing_fields else "`manual_inputs.yaml`"
+                                    st.markdown(
+                                        f":orange-badge[Falta em manual_inputs.yaml] {missing_str}"
+                                    )
+
+            # -----------------------------------------------------------------
+            # 3. PAINEL DE FALSEABILIDADE (F1–F5) E SINAIS COMPOSTOS (S1–S5)
+            # -----------------------------------------------------------------
+            st.subheader("Falseabilidade (F1–F5) e Sinais Compostos (S1–S5)", anchor=False)
+
+            fals_list = scorecard.get("falseabilidade") or []
+            with st.container(border=True):
+                st.markdown("**Condições de Falseabilidade (`F1`–`F5`)**")
+                st.caption(
+                    "Regras congeladas em `thesis_log.md` (`thesis-v1`). "
+                    "`cobertura_ok = 0` força estado `INCOMPLETO` sem avaliar como satisfeita ou normal."
+                )
+                if fals_list:
+                    fals_rows = []
+                    for f in fals_list:
+                        det = f.get("detalhes") or {}
+                        trim_val = f.get("trimestres_consecutivos")
+                        trim_txt = f"{trim_val} tri" if trim_val is not None else "—"
+                        cov_badge = ":green-badge[OK]" if int(f.get("cobertura_ok", 0)) == 1 else ":orange-badge[Incompleto]"
+                        extra_note = ""
+                        if f["condicao_id"] == "F5":
+                            dio_arm = det.get("braco_dio_ttm") or {}
+                            if dio_arm.get("estado_braco"):
+                                extra_note = f" · Braço DIO_TTM: **{dio_arm['estado_braco']}**"
+                        fals_rows.append(
+                            {
+                                "Regra": f"**{f['condicao_id']}**",
+                                "Estado": _badge_rule_state(f["estado"]),
+                                "Persistência": trim_txt,
+                                "Cobertura": cov_badge,
+                                "Diagnóstico atual": f"{det.get('motivo') or ''}{extra_note}",
+                            }
+                        )
+                    st.table(
+                        pd.DataFrame(fals_rows),
+                        border="horizontal",
+                        hide_index=True,
+                        alt="Tabela das cinco condições de falseabilidade F1 a F5 com estado, persistência em trimestres, cobertura e diagnóstico atual",
+                    )
+
+            sinais_list = scorecard.get("sinais") or []
+            with st.container(border=True):
+                st.markdown("**Sinais Compostos (`S1`–`S5`, incluindo `S5-E` e `S5-S`)**")
+                st.caption(
+                    "Exigem `>= 2` famílias convergentes, persistência de 2 observações e `cobertura_ok = 1`. "
+                    "`S5-E` e `S5-S` têm teto máximo `ALERTA` e exibem sempre amostra `n` e IC 95% (Fisher). `FCF_MARGIN` nunca entra."
+                )
+                if sinais_list:
+                    sig_rows = []
+                    for s in sinais_list:
+                        ev = s.get("evidencias") or {}
+                        cov_badge = ":green-badge[OK]" if int(s.get("cobertura_ok", 0)) == 1 else ":orange-badge[Incompleto]"
+                        n_amp = s.get("n_amostra")
+                        ic_lo = s.get("ic_inferior")
+                        ic_hi = s.get("ic_superior")
+                        if ic_lo is not None and ic_hi is not None:
+                            sample_txt = f"n = {n_amp} · IC 95% [{ic_lo:.3f}, {ic_hi:.3f}]"
+                        elif n_amp is not None:
+                            sample_txt = f"n = {n_amp}"
+                        else:
+                            sample_txt = "—"
+                        sig_rows.append(
+                            {
+                                "Sinal": f"**{s['codigo']}** · {ev.get('nome') or s['sinal_id']}",
+                                "Estado": _badge_rule_state(s["estado"]),
+                                "Famílias": str(s.get("familias_convergentes", 0)),
+                                "Persistência": f"{s.get('persistencia_obs', 0)} obs",
+                                "Cobertura": cov_badge,
+                                "Amostra & IC 95%": sample_txt,
+                                "Resumo": str(ev.get("motivo") or ""),
+                            }
+                        )
+                    st.table(
+                        pd.DataFrame(sig_rows),
+                        border="horizontal",
+                        hide_index=True,
+                        alt="Tabela dos sinais compostos S1 a S5 incluindo variantes S5-E e S5-S com estado, famílias convergentes, persistência, cobertura, amostra e IC 95%",
+                    )
+
+            # Expander: Evidências detalhadas e checklist priorizado de manual_inputs.yaml
+            with st.expander(
+                "Ver evidências e checklist de `manual_inputs.yaml`",
+                expanded=False,
+                icon=":material/checklist:",
+            ):
+                checklist = scorecard.get("manual_inputs_checklist") or []
+                st.markdown("**Lista priorizada para destravar cada `INCOMPLETO` em `manual_inputs.yaml`**")
+                if checklist:
+                    chk_rows = [
+                        {
+                            "Prioridade": item["prioridade"],
+                            "Campo em manual_inputs.yaml": f"`{item['input_key']}`",
+                            "Itens destravados": ", ".join(f"`{x}`" for x in item["itens_bloqueados"]),
+                            "Ação recomendada": item["descricao"],
+                        }
+                        for item in checklist
+                    ]
+                    st.table(
+                        pd.DataFrame(chk_rows),
+                        border="horizontal",
+                        hide_index=True,
+                        alt="Checklist priorizado de campos faltantes em manual_inputs.yaml e itens de tese, regras ou pilares destravados por cada campo",
+                    )
+                else:
+                    st.success(
+                        "Todos os campos obrigatórios de `manual_inputs.yaml` estão cobertos nesta avaliação.",
+                        title="Cobertura manual completa",
+                    )
+
+                st.markdown("**Diagnóstico detalhado por regra (`F1`–`F5`)**")
+                for f in fals_list:
+                    det = f.get("detalhes") or {}
+                    cid = f["condicao_id"]
+                    st.markdown(f"- **{cid}** ({f['estado']}): {det.get('motivo') or ''}")
+                    if cid == "F2":
+                        aus = det.get("emissores_rpo_ausentes") or []
+                        trim_eval = det.get("trimestres_avaliados") or []
+                        quorum_lines = [
+                            f"{q.get('periodo')}: desacelerando={q.get('desacelerando') or []}, ausentes={q.get('ausentes') or []}"
+                            for q in trim_eval[:3]
+                        ]
+                        st.caption(
+                            f"Quórum `F2` (exige >= 3/4 entre MSFT, AMZN, GOOGL, ORCL; ausentes: {', '.join(aus) or 'nenhum'}): "
+                            + " | ".join(quorum_lines)
+                        )
+                    elif cid == "F5":
+                        dio_arm = det.get("braco_dio_ttm") or {}
+                        tsmc_arm = det.get("braco_tsmc_mensal") or {}
+                        st.caption(
+                            f"Braço `DIO_TTM`: **{dio_arm.get('estado_braco', 'N/A')}** "
+                            f"({dio_arm.get('trimestres_consecutivos', 0)} tri consecutivos — {dio_arm.get('motivo', '')}) · "
+                            f"Braço `TSMC mensal`: **{tsmc_arm.get('estado_braco', 'N/A')}** ({tsmc_arm.get('motivo', '')})"
+                        )
+                    elif cid == "F3":
+                        trim_eval = det.get("trimestres_avaliados") or []
+                        if trim_eval:
+                            p41_map = trim_eval[0].get("p4_1_por_emissor") or {}
+                            p41_fmt = ", ".join(
+                                f"{k}: {_fmt_ratio_x(v)}" for k, v in p41_map.items()
+                            )
+                            st.caption(
+                                f"Último trimestre `{trim_eval[0].get('periodo')}`: `P4.1` ({p41_fmt}) · "
+                                f"`P4.4 Big4`: {_fmt_pct(trim_eval[0].get('p4_4_big4_atual'))}"
+                            )
+
+                st.markdown("**Evidências dos Sinais Compostos (`S1`–`S5`)**")
+                for s in sinais_list:
+                    ev = s.get("evidencias") or {}
+                    extra = ""
+                    if s["codigo"] == "S4" and ev.get("nota_estrangeiros_share_jusante"):
+                        extra = f" · _{ev['nota_estrangeiros_share_jusante']}_"
+                    elif s["sinal_id"] == "S5" and ev.get("observacao_atual"):
+                        obs = ev["observacao_atual"]
+                        extra = (
+                            f" · `r_1T={obs.get('corr_1t')}`, `r_4T={obs.get('corr_4t_ref')}`, "
+                            f"`z_spread={obs.get('z_spread')}`, `n={obs.get('n')}`, `IC95%={obs.get('ic_95')}`"
+                        )
+                    st.markdown(f"- **{s['codigo']}** ({s['estado']}): {ev.get('motivo') or ''}{extra}")
+
+            # -----------------------------------------------------------------
+            # 4. GRÁFICOS DE EVIDÊNCIA DO MVP 2 (ECHARTS)
+            # -----------------------------------------------------------------
+            st.subheader("Gráficos de Evidência do MVP 2", anchor=False)
+            mvp2_series = cached_mvp2_series(db_key)
+            dio_df = mvp2_series["dio"]
+            ppi_df = mvp2_series["ppi"]
+            p44_df = mvp2_series["p4_4"]
+            share_df = mvp2_series["share_jusante"]
+            p32_df = mvp2_series["p3_2"]
+
+            # Bloco 4.1: Gargalos & Estoques (DIO_TTM + PPI Transformadores YoY)
+            col_dio, col_ppi = st.columns(2)
+            with col_dio:
+                with st.container(border=True):
+                    st.markdown("**Gargalos & Estoques — `DIO_TTM` dos 4 Semis (`P2.4`)**")
+                    dio_mode = st.segmented_control(
+                        "Métrica de estoque (P2.4)",
+                        options=["DIO (dias)", "DIO YoY (%)"],
+                        default="DIO (dias)",
+                        required=True,
+                        key="mvp2_dio_mode",
+                    )
+                    if dio_df.empty:
+                        st.info("Sem série histórica de `DIO_TTM` carregada em `kpi_valores`.")
+                    else:
+                        val_col = "dio_ttm" if dio_mode == "DIO (dias)" else "dio_ttm_yoy"
+                        dio_piv = (
+                            dio_df.pivot(index="periodo", columns="entidade", values=val_col)
+                            .reset_index()
+                        )
+                        dio_piv["_sk"] = dio_piv["periodo"].map(
+                            lambda p: (int(p[:4]), int(p[5])) if len(str(p)) == 6 else (0, 0)
+                        )
+                        dio_piv = dio_piv.sort_values("_sk").drop(columns=["_sk"]).reset_index(drop=True)
+                        dio_tickers = [t for t in ("NVDA", "AMD", "MU", "AVGO") if t in dio_piv.columns]
+                        if dio_mode == "DIO (dias)":
+                            dio_piv[dio_tickers] = dio_piv[dio_tickers].round(1)
+                            v_fmt = "%.1f dias"
+                            y_fmt = "%.0f"
+                        else:
+                            dio_piv[dio_tickers] = dio_piv[dio_tickers].round(4)
+                            v_fmt = "percent"
+                            y_fmt = "percent"
+
+                        dio_series_cfg = []
+                        for idx_t, tk in enumerate(dio_tickers):
+                            s_item: dict[str, Any] = {
+                                "type": "line",
+                                "name": tk,
+                                "showSymbol": True,
+                                "symbolSize": 5,
+                                "encode": {"x": "periodo", "y": tk},
+                            }
+                            if idx_t == 0 and dio_mode == "DIO YoY (%)":
+                                s_item["markLine"] = {
+                                    "silent": True,
+                                    "symbol": "none",
+                                    "label": {"formatter": "0%"},
+                                    "data": [{"yAxis": 0.0}],
+                                }
+                            dio_series_cfg.append(s_item)
+
+                        st.echarts_chart(
+                            {
+                                "legend": {"top": 0},
+                                "tooltip": {"trigger": "axis", "valueFormatter": v_fmt},
+                                "grid": {"left": 54, "right": 20, "top": 36, "bottom": 36},
+                                "dataset": {"source": dio_piv[["periodo", *dio_tickers]]},
+                                "xAxis": {"type": "category"},
+                                "yAxis": {"type": "value", "scale": True, "axisLabel": {"formatter": y_fmt}},
+                                "series": dio_series_cfg,
+                            },
+                            height=330,
+                            key="mvp2_dio_chart",
+                            alt=f"Evolução trimestral de {dio_mode} para NVDA, AMD, MU e AVGO no braço de estoques de F5",
+                        )
+
+            with col_ppi:
+                with st.container(border=True):
+                    st.markdown("**Gargalo Elétrico — `PPI_TRANSFORMADORES` (`PCU335311335311`)**")
+                    st.caption("Variação YoY (%) no eixo esquerdo e nível do índice BLS/FRED no eixo direito.")
+                    if ppi_df.empty:
+                        st.info("Sem observações de `PPI_TRANSFORMADORES` em `macro_series` / `kpi_valores`.")
+                    else:
+                        ppi_plot = ppi_df[["mes", "yoy", "nivel"]].copy()
+                        ppi_plot["yoy"] = ppi_plot["yoy"].round(4)
+                        ppi_plot["nivel"] = ppi_plot["nivel"].round(2)
+                        st.echarts_chart(
+                            {
+                                "legend": {"top": 0},
+                                "tooltip": {"trigger": "axis"},
+                                "grid": {"left": 54, "right": 56, "top": 36, "bottom": 52},
+                                "dataset": {"source": ppi_plot},
+                                "xAxis": {"type": "category"},
+                                "yAxis": [
+                                    {"type": "value", "name": "YoY", "axisLabel": {"formatter": "percent"}},
+                                    {"type": "value", "name": "Nível", "scale": True, "splitLine": {"show": False}},
+                                ],
+                                "dataZoom": [
+                                    {"type": "inside"},
+                                    {"type": "slider", "height": 18, "bottom": 8},
+                                ],
+                                "series": [
+                                    {
+                                        "type": "bar",
+                                        "name": "PPI YoY (%)",
+                                        "yAxisIndex": 0,
+                                        "tooltip": {"valueFormatter": "percent"},
+                                        "encode": {"x": "mes", "y": "yoy"},
+                                        "markLine": {
+                                            "silent": True,
+                                            "symbol": "none",
+                                            "label": {"formatter": "0%"},
+                                            "data": [{"yAxis": 0.0}],
+                                        },
+                                    },
+                                    {
+                                        "type": "line",
+                                        "name": "Nível PPI",
+                                        "yAxisIndex": 1,
+                                        "showSymbol": False,
+                                        "lineStyle": {"type": "dashed", "width": 2},
+                                        "tooltip": {"valueFormatter": "%.1f"},
+                                        "encode": {"x": "mes", "y": "nivel"},
+                                    },
+                                ],
+                            },
+                            height=330,
+                            key="mvp2_ppi_chart",
+                            alt="Evolução mensal do PPI de transformadores PCU335311335311 em variação YoY percentual e nível do índice",
+                        )
+
+            # Bloco 4.2: Dívida vs. CAPEX (P4.4)
+            with st.container(border=True):
+                st.markdown("**Dívida vs. CAPEX — `P4.4` (Emissão Líquida de Dívida / `CAPEX_total_TTM`)**")
+                st.caption(
+                    "Braço de financiamento externo de `F3`: valores positivos e crescentes indicam maior dependência "
+                    "de emissão líquida de dívida para financiar o ciclo de CAPEX dos Big4."
+                )
+                if p44_df.empty:
+                    st.info("Sem série histórica de `P4.4` em `kpi_valores`.")
+                else:
+                    p44_piv = p44_df.pivot(index="periodo", columns="entidade", values="p4_4").reset_index()
+                    p44_piv["_sk"] = p44_piv["periodo"].map(
+                        lambda p: (int(p[:4]), int(p[5])) if len(str(p)) == 6 else (0, 0)
+                    )
+                    p44_piv = p44_piv.sort_values("_sk").drop(columns=["_sk"]).reset_index(drop=True)
+                    p44_ents = [e for e in ("BIG4", "MSFT", "AMZN", "GOOGL", "META") if e in p44_piv.columns]
+                    p44_piv[p44_ents] = p44_piv[p44_ents].round(4)
+
+                    p44_series_cfg = []
+                    for idx_e, ent in enumerate(p44_ents):
+                        is_big4 = ent == "BIG4"
+                        s_cfg: dict[str, Any] = {
+                            "type": "line",
+                            "name": "Big4 Consolidado" if is_big4 else ent,
+                            "showSymbol": is_big4,
+                            "symbolSize": 6 if is_big4 else 4,
+                            "lineStyle": {"width": 3.0 if is_big4 else 1.6, "type": "solid" if is_big4 else "dashed"},
+                            "encode": {"x": "periodo", "y": ent},
+                        }
+                        if idx_e == 0:
+                            s_cfg["markLine"] = {
+                                "silent": True,
+                                "symbol": "none",
+                                "label": {"formatter": "0% (neutro)"},
+                                "data": [{"yAxis": 0.0}],
+                            }
+                        p44_series_cfg.append(s_cfg)
+
+                    st.echarts_chart(
+                        {
+                            "legend": {"top": 0},
+                            "tooltip": {"trigger": "axis", "valueFormatter": "percent"},
+                            "grid": {"left": 56, "right": 24, "top": 36, "bottom": 36},
+                            "dataset": {"source": p44_piv[["periodo", *p44_ents]]},
+                            "xAxis": {"type": "category"},
+                            "yAxis": {"type": "value", "axisLabel": {"formatter": "percent"}},
+                            "series": p44_series_cfg,
+                        },
+                        height=320,
+                        key="mvp2_p44_chart",
+                        alt="Evolução trimestral de P4.4 emissão líquida de dívida sobre CAPEX total TTM para Big4 consolidado e emissores individuais",
+                    )
+
+            # Bloco 4.3: Rotação de Valor (S4 Share_jusante / P3.2)
+            col_sh, col_p32 = st.columns(2)
+            with col_sh:
+                with st.container(border=True):
+                    st.markdown("**Rotação de Valor (`S4`) — `SHARE_JUSANTE` (`GrossProfit_TTM`)**")
+                    if share_df.empty:
+                        st.info("Sem série histórica de `SHARE_JUSANTE` em `kpi_valores`.")
+                    else:
+                        last_note = str(share_df["nota_estrangeiros"].iloc[-1] or "")
+                        st.caption(
+                            "Participação de jusante no Lucro Bruto GAAP TTM (excluindo hyperscalers, Estendida e VST). "
+                            + last_note
+                        )
+                        sh_plot = share_df[["periodo", "share_jusante", "share_jusante_constante_t"]].copy()
+                        sh_plot["share_jusante"] = sh_plot["share_jusante"].round(4)
+                        sh_plot["share_jusante_constante_t"] = sh_plot["share_jusante_constante_t"].round(4)
+                        st.echarts_chart(
+                            {
+                                "legend": {"top": 0},
+                                "tooltip": {"trigger": "axis", "valueFormatter": "percent"},
+                                "grid": {"left": 54, "right": 20, "top": 36, "bottom": 36},
+                                "dataset": {"source": sh_plot},
+                                "xAxis": {"type": "category"},
+                                "yAxis": {"type": "value", "scale": True, "axisLabel": {"formatter": "percent"}},
+                                "series": [
+                                    {
+                                        "type": "line",
+                                        "name": "Share Jusante (GrossProfit TTM)",
+                                        "showSymbol": True,
+                                        "symbolSize": 5,
+                                        "areaStyle": {"opacity": 0.12},
+                                        "encode": {"x": "periodo", "y": "share_jusante"},
+                                    },
+                                    {
+                                        "type": "line",
+                                        "name": "Universo constante (t vs t-1)",
+                                        "showSymbol": False,
+                                        "lineStyle": {"type": "dashed", "width": 1.6},
+                                        "encode": {"x": "periodo", "y": "share_jusante_constante_t"},
+                                    },
+                                ],
+                            },
+                            height=320,
+                            key="mvp2_share_jusante_chart",
+                            alt="Evolução trimestral da participação de jusante no Lucro Bruto GAAP TTM excluindo hyperscalers",
+                        )
+
+            with col_p32:
+                with st.container(border=True):
+                    st.markdown("**Consumo Usage-Based (`P3.2`) — Mediana YoY e Aceleração `a(t)`**")
+                    st.caption(
+                        "Mediana YoY de receita (`SNOW`, `DDOG`, `MDB`, `NET`) e aceleração `a(t) = g(t) − g(t−1)` em pontos percentuais."
+                    )
+                    if p32_df.empty:
+                        st.info("Sem série histórica de `P3.2` em `kpi_valores`.")
+                    else:
+                        p32_plot = p32_df[["periodo", "g_yoy_mediana", "aceleracao_a_t"]].copy()
+                        p32_plot["g_yoy_mediana"] = p32_plot["g_yoy_mediana"].round(4)
+                        p32_plot["aceleracao_a_t"] = p32_plot["aceleracao_a_t"].round(4)
+                        st.echarts_chart(
+                            {
+                                "legend": {"top": 0},
+                                "tooltip": {"trigger": "axis", "valueFormatter": "percent"},
+                                "grid": {"left": 54, "right": 54, "top": 36, "bottom": 36},
+                                "dataset": {"source": p32_plot},
+                                "xAxis": {"type": "category"},
+                                "yAxis": [
+                                    {"type": "value", "name": "YoY", "axisLabel": {"formatter": "percent"}},
+                                    {"type": "value", "name": "a(t)", "axisLabel": {"formatter": "percent"}, "splitLine": {"show": False}},
+                                ],
+                                "series": [
+                                    {
+                                        "type": "line",
+                                        "name": "Mediana YoY (P3.2)",
+                                        "yAxisIndex": 0,
+                                        "showSymbol": True,
+                                        "symbolSize": 5,
+                                        "encode": {"x": "periodo", "y": "g_yoy_mediana"},
+                                    },
+                                    {
+                                        "type": "bar",
+                                        "name": "Aceleração a(t)",
+                                        "yAxisIndex": 1,
+                                        "encode": {"x": "periodo", "y": "aceleracao_a_t"},
+                                        "markLine": {
+                                            "silent": True,
+                                            "symbol": "none",
+                                            "label": {"formatter": "0 p.p."},
+                                            "data": [{"yAxis": 0.0}],
+                                        },
+                                    },
+                                ],
+                            },
+                            height=320,
+                            key="mvp2_p32_chart",
+                            alt="Evolução trimestral da mediana YoY e aceleração a(t) do software usage-based SNOW, DDOG, MDB e NET",
+                        )
+
+# =============================================================================
+# ABA 2: CESTAS (BASE 100)
 # =============================================================================
 with tab_cestas:
     if tab_cestas.open:
@@ -267,7 +959,7 @@ with tab_cestas:
                     )
 
 # =============================================================================
-# ABA 2: FORÇA RELATIVA
+# ABA 3: FORÇA RELATIVA
 # =============================================================================
 with tab_rs:
     if tab_rs.open:
@@ -482,7 +1174,7 @@ with tab_rs:
                 )
 
 # =============================================================================
-# ABA 3: HYPERSCALERS (CAPEX & CAIXA)
+# ABA 4: HYPERSCALERS (CAPEX & CAIXA)
 # =============================================================================
 with tab_hyper:
     if tab_hyper.open:
@@ -778,7 +1470,7 @@ with tab_hyper:
                     )
 
 # =============================================================================
-# ABA 4: LEITURA & GLOSSÁRIO
+# ABA 5: LEITURA & GLOSSÁRIO
 # =============================================================================
 with tab_leitura:
     if tab_leitura.open:
@@ -786,6 +1478,7 @@ with tab_leitura:
         summary_df = cached_baskets_summary(db_key)
         ttm_all = cached_hyperscalers_ttm(db_key)
         audit_info = cached_audit_diagnostics(db_key)
+        mvp2_sc = cached_mvp2_scorecard(db_key)
 
         readings = build_terminal_readings(
             {
@@ -795,6 +1488,7 @@ with tab_leitura:
                 "baskets_summary": summary_df,
                 "hyperscalers_ttm": ttm_all,
                 "audit": audit_info,
+                "mvp2_scorecard": mvp2_sc,
             }
         )
 
@@ -806,6 +1500,29 @@ with tab_leitura:
             "Diagnóstico determinístico gerado diretamente da base SQLite local (sem LLM). "
             + readings["regra_r4_aviso"]
         )
+
+        mvp2_exec = readings["motor_mvp2"]
+        with st.container(border=True):
+            if mvp2_exec.get("disponivel"):
+                with st.container(horizontal=True, vertical_alignment="center"):
+                    st.markdown("**Resumo executivo do Motor MVP 2**")
+                    st.markdown(
+                        f"{_badge_veredito(mvp2_exec['veredito'])} "
+                        f"{_badge_in_sample(mvp2_exec['in_sample'])}"
+                    )
+                st.caption(
+                    f"Período: **{mvp2_exec['periodo_referencia']}** · "
+                    f"`data_ref`: **{mvp2_exec['data_ref']}** · "
+                    "Estados reais de `TESE_GERAL`, `F1`–`F5`, `S1`–`S5` e top 3 pendências manuais."
+                )
+                for bullet in mvp2_exec["bullets"]:
+                    st.markdown(f"- {bullet}")
+            else:
+                st.markdown("**Resumo executivo do Motor MVP 2**")
+                st.info(
+                    mvp2_exec["bullets"][0],
+                    title="Motor MVP 2 ainda não executado",
+                )
 
         row1_left, row1_right = st.columns(2)
 
@@ -988,7 +1705,7 @@ with tab_leitura:
                         "Item": f"**{item['titulo']}**\n\n`{item['subtitulo']}`",
                         "Status / Grupo": f":{item['badge_color']}-badge[{item['badge']}]",
                         "Definição e papel causal": item["definicao"],
-                        "Notas, Camada B e MVP 1 vs. MVP 2": item["detalhe"],
+                        "Notas, Camada B e cobertura atual": item["detalhe"],
                     }
                     for item in filtered_items
                 ]

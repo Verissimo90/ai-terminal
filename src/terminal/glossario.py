@@ -1,4 +1,4 @@
-"""Glossário estruturado e orientado a causalidade para o AI Terminal (MVP 1).
+"""Glossário estruturado e orientado a causalidade para o AI Terminal (MVP 1 + MVP 2).
 
 Disciplina:
 - 100% Python puro (sem chamadas externas, sem LLM e sem dependência de YAML em runtime).
@@ -572,10 +572,10 @@ MAPA_FALSEABILIDADE: tuple[dict[str, Any], ...] = (
             "Estado `ALERTA` aos 2 trimestres consecutivos. `META = N/A` apenas em `P4.2`. "
             "`MSFT` e `GOOGL` marcados como proxy de nuvem (Classe C)."
         ),
-        "status_mvp": "Parcial no MVP 1",
+        "status_mvp": "Aguardando manual_inputs.yaml",
         "badge_color": "orange",
-        "dados_ativos_mvp1": "`CAPEX_total_TTM` dos Big4 (SEC EDGAR) já ativo e auditável.",
-        "entra_mvp2": "Série de receita de nuvem (`P4.2 E_L`, `L ∈ {3,4,5}`) e contador determinístico consecutivo.",
+        "dados_ativos_mvp1": "`CAPEX_total_TTM` dos Big4 (SEC EDGAR) e regra `F1` ativos no motor determinístico.",
+        "entra_mvp2": "Preencher `receita_nuvem_trimestral` (AMZN, MSFT, GOOGL) em `manual_inputs.yaml` para destravar `P4.2 (E_L)`.",
     },
     {
         "id": "F2",
@@ -588,10 +588,10 @@ MAPA_FALSEABILIDADE: tuple[dict[str, Any], ...] = (
         "excecoes_alerta": (
             "`ORCL` pertence à cesta `ESTENDIDA_CREDITO` (`entra_no_score = 0`), mas conta explicitamente em `F2`."
         ),
-        "status_mvp": "Parcial no MVP 1",
+        "status_mvp": "Aguardando manual_inputs.yaml",
         "badge_color": "orange",
-        "dados_ativos_mvp1": "`CAPEX_total_TTM` agregado dos Big4 já ativo no SQLite.",
-        "entra_mvp2": "Ingestão/registro de RPO de nuvem (`P3.1`, incl. `ORCL`) e avaliação automática da janela.",
+        "dados_ativos_mvp1": "`CAPEX_total_TTM` Big4 e RPO via SEC EDGAR (`MSFT`, `GOOGL`, `ORCL`) ativos no motor.",
+        "entra_mvp2": "Preencher `rpo_backlog_trimestral` da `AMZN` em `manual_inputs.yaml` para fechar quórum de `F2`.",
     },
     {
         "id": "F3",
@@ -605,10 +605,10 @@ MAPA_FALSEABILIDADE: tuple[dict[str, Any], ...] = (
         "excecoes_alerta": (
             "Estado `ALERTA` aos 2 trimestres consecutivos. Leitura aritmética de `> 1.0x`: gasto supera caixa operacional."
         ),
-        "status_mvp": "Parcial no MVP 1",
+        "status_mvp": "Ativo no Motor MVP 2",
         "badge_color": "green",
-        "dados_ativos_mvp1": "`P4.1 (CAPEX/CFO TTM)` dos 4 Big4 **já ativo no MVP 1** com alerta automático `>= 1.0x`.",
-        "entra_mvp2": "`P4.4` (emissão líquida de dívida / CAPEX) e máquina de estados de persistência (2/3 trimestres).",
+        "dados_ativos_mvp1": "`P4.1 (CAPEX/CFO TTM)` e `P4.4` (Emissão Líquida de Dívida / CAPEX) dos 4 Big4 ativos via SEC EDGAR.",
+        "entra_mvp2": "Cobertura integral no motor determinístico (`evaluate-mvp2`), com contador de persistência 2/3 trimestres.",
     },
     {
         "id": "F4",
@@ -622,10 +622,10 @@ MAPA_FALSEABILIDADE: tuple[dict[str, Any], ...] = (
         "excecoes_alerta": (
             "`P3.3` (ARR privado: OpenAI/Anthropic/Cursor, Classe C) é apenas contexto e nunca trava `F4`."
         ),
-        "status_mvp": "Motor no MVP 2",
-        "badge_color": "blue",
-        "dados_ativos_mvp1": "Apenas contexto de preço (Camada A) das cestas `SW_USAGE_BASED` e `SW_INCUMBENTES`.",
-        "entra_mvp2": "Coleta EDGAR `P3.2` (`SNOW`/`DDOG`/`MDB`/`NET`), `cRPO`/`RPO` `P3.4` (`NOW`/`CRM`) e regra 2-de-4.",
+        "status_mvp": "Ativo no Motor MVP 2",
+        "badge_color": "green",
+        "dados_ativos_mvp1": "`P3.2` (`SNOW`/`DDOG`/`MDB`/`NET`) e `P3.4` (`NOW`/`CRM` RPO/cRPO) ativos via SEC EDGAR.",
+        "entra_mvp2": "Cobertura integral no motor determinístico (`evaluate-mvp2`) com janela rolante 2-de-4 trimestres.",
     },
     {
         "id": "F5",
@@ -639,10 +639,10 @@ MAPA_FALSEABILIDADE: tuple[dict[str, Any], ...] = (
         "excecoes_alerta": (
             "FX de fluxo convertido pela média do período (`FRED DEXTAUS`, operação explícita `DIVIDIR`)."
         ),
-        "status_mvp": "Motor no MVP 2",
-        "badge_color": "blue",
-        "dados_ativos_mvp1": "Apenas contexto de preço (Camada A) de `COMPUTE_FOUNDRY`, `MEMORIA_PACKAGING` e `REDES_OPTICA`.",
-        "entra_mvp2": "Receita mensal TSMC + FRED `DEXTAUS` (`P2.2`), `DIO_TTM` EDGAR (`P2.4`) e avaliação automática.",
+        "status_mvp": "Aguardando manual_inputs.yaml",
+        "badge_color": "orange",
+        "dados_ativos_mvp1": "Braço `P2.4 (DIO_TTM)` (`NVDA`, `AMD`, `MU`, `AVGO`) ativo via SEC EDGAR com sub-estado auditável.",
+        "entra_mvp2": "Preencher `tsmc_receita_mensal` em `manual_inputs.yaml` (+ FRED `DEXTAUS`) para fechar o braço `P2.2` de `F5`.",
     },
 )
 
@@ -651,38 +651,40 @@ MAPA_SINAIS_COMPOSTOS: tuple[dict[str, Any], ...] = (
         "id": "S1",
         "nome": "Exaustão de CAPEX",
         "regra_resumo": (
-            "Combina pressão de caixa (`P4.1`) e deterioração de eficiência defasada (`P4.2`). "
-            "Exige histórico mínimo `>= L + 6` (11 trimestres para `L = 5`), `>= 2` famílias "
-            "convergentes, persistência de 2 observações e `cobertura_ok = 1`."
+            "Combina pressão de caixa/dívida (`P4.1`/`P4.4`), eficiência defasada (`P4.2`)/RPO (`P3.1`) e "
+            "Camada A (`HYPERSCALERS`/`ESTENDIDA_CREDITO`). Exige histórico `>= L + 6` (11 trimestres para `L = 5`), "
+            "`>= 2` famílias convergentes, persistência de 2 observações e `cobertura_ok = 1`."
         ),
-        "status_mvp": "Parcial no MVP 1",
+        "status_mvp": "Aguardando manual_inputs.yaml",
         "badge_color": "orange",
-        "dados_ativos_mvp1": "Série histórica TTM de `CAPEX_total` e `CAPEX/CFO` dos Big4 desde `2021Q1`.",
-        "entra_mvp2": "`P4.2 (E_L)`, z-scores robustos (mediana/MAD) e motor determinístico de estados.",
+        "dados_ativos_mvp1": "Histórico EDGAR `>= 11` trimestres, Família 1 (`P4.1`/`P4.4`) e Família 3 (Camada A) ativos.",
+        "entra_mvp2": "Preencher `receita_nuvem_trimestral` (`P4.2`) e `rpo_backlog_trimestral` (`AMZN`) em `manual_inputs.yaml`.",
     },
     {
         "id": "S2",
-        "nome": "Sinal composto 2 (definição detalhada no MVP 2)",
+        "nome": "Monetização emergente",
         "regra_resumo": (
-            "Segue requisitos globais do contrato: `>= 2` famílias de evidência convergentes, "
-            "persistência de 2 observações, `cobertura_ok = 1` e exclusão de `FCF Margin`."
+            "Combina aceleração de `P3.2` (`SW_USAGE_BASED`), tração de RPO/receita em `SW_INCUMBENTES` e "
+            "`CIBERSEGURANCA` (`NOW`, `CRM`, `CRWD`, `PANW`) e Camada A (`SW_USAGE_BASED` vs `RSP` em 3M). "
+            "Exige `>= 2` famílias convergentes, persistência de 2 observações e `cobertura_ok = 1`."
         ),
-        "status_mvp": "Motor no MVP 2",
-        "badge_color": "blue",
-        "dados_ativos_mvp1": "Schema SQLite (`sinais_compostos_estado`) e contrato global congelados.",
-        "entra_mvp2": "Especificação completa das famílias de entrada e cálculo determinístico (`PENDENTE_CALIBRACAO`).",
+        "status_mvp": "Ativo no Motor MVP 2",
+        "badge_color": "green",
+        "dados_ativos_mvp1": "Todas as 3 famílias (`P3.2`, RPO/receita EDGAR e Camada A 3M) ativas no motor determinístico.",
+        "entra_mvp2": "Cobertura integral no motor determinístico (`evaluate-mvp2`), sem dependência de inputs manuais.",
     },
     {
         "id": "S3",
-        "nome": "Sinal composto 3 (definição detalhada no MVP 2)",
+        "nome": "Gargalo físico persistente",
         "regra_resumo": (
-            "Segue requisitos globais do contrato: `>= 2` famílias de evidência convergentes, "
-            "persistência de 2 observações, `cobertura_ok = 1` e exclusão de `FCF Margin`."
+            "Combina Camada A de cestas físicas (`ENERGIA_ELETRICA`, `MEMORIA_PACKAGING`, `REDES_OPTICA` vs `RSP` 3M), "
+            "`DIO_TTM` apertado (`<= 2/4` crescentes) e `PPI_TRANSFORMADORES_YoY > 0` (`FRED PCU335311335311`). "
+            "Exige `>= 2` famílias convergentes, persistência de 2 observações e `cobertura_ok = 1`."
         ),
-        "status_mvp": "Motor no MVP 2",
-        "badge_color": "blue",
-        "dados_ativos_mvp1": "Schema SQLite (`sinais_compostos_estado`) e contrato global congelados.",
-        "entra_mvp2": "Especificação completa das famílias de entrada e cálculo determinístico (`PENDENTE_CALIBRACAO`).",
+        "status_mvp": "Ativo no Motor MVP 2",
+        "badge_color": "green",
+        "dados_ativos_mvp1": "Camada A física, `P2.4 DIO_TTM` (EDGAR) e `PPI_TRANSFORMADORES_YoY` (FRED) ativos.",
+        "entra_mvp2": "Cobertura integral no motor determinístico (`evaluate-mvp2`); leilões PJM opcionais em `manual_inputs.yaml`.",
     },
     {
         "id": "S4",
@@ -692,22 +694,23 @@ MAPA_SINAIS_COMPOSTOS: tuple[dict[str, Any], ...] = (
             "`OpIncome_TTM` — excluindo hyperscalers. `CANDIDATO_*` + 1 família fundamental = `ALERTA`; "
             "`CANDIDATO_*` + 2 famílias fundamentais = `DISPARADO`."
         ),
-        "status_mvp": "Parcial no MVP 1",
-        "badge_color": "orange",
-        "dados_ativos_mvp1": "Spreads de rotação em Camada A (`SW_USAGE_BASED` vs. `COMPUTE_FOUNDRY` / `SW_INCUMBENTES`) e `GrossProfit_TTM` Big4.",
-        "entra_mvp2": "`GrossProfit_TTM` completo de montante/jusante (incl. 3 campos manuais estrangeiros) e motor `S4`.",
+        "status_mvp": "Ativo no Motor MVP 2",
+        "badge_color": "green",
+        "dados_ativos_mvp1": "Spreads Camada A (`3M`/`12M`), `Share_jusante` (`GrossProfit_TTM` universo constante) e `P3.2` ativos.",
+        "entra_mvp2": "Cobertura ativa no motor (`evaluate-mvp2`); `TSM`/`ASML`/`ASX` opcionais via `estrangeiros_trimestral` em `manual_inputs.yaml`.",
     },
     {
         "id": "S5",
         "nome": "Desacoplamento tecnológico",
         "regra_resumo": (
-            "Variantes `E` e `S` em janela rolante de 1 trimestre vs. 4 trimestres de referência. "
-            "Estado máximo limitado a `ALERTA` (nunca `DISPARADO`), exibindo sempre `n` e intervalo de confiança."
+            "Variantes `E` (`HYPERSCALERS` vs `SW_USAGE_BASED`) e `S` (`COMPUTE_FOUNDRY` vs `CTRL_SEMIS_EX_CESTA`) "
+            "em janela rolante de 1 trimestre vs. 4 trimestres de referência. Estado máximo limitado a `ALERTA` "
+            "(nunca `DISPARADO`), exibindo sempre `n` e IC 95% (Fisher)."
         ),
-        "status_mvp": "Motor no MVP 2",
-        "badge_color": "blue",
-        "dados_ativos_mvp1": "Restrição de estado máximo (`estado != 'DISPARADO'`) já garantida no schema SQLite.",
-        "entra_mvp2": "Séries do Pilar P1 (`P1.1`–`P1.3`) e cálculo das variantes `E`/`S` com `n` e IC.",
+        "status_mvp": "Ativo no Motor MVP 2",
+        "badge_color": "green",
+        "dados_ativos_mvp1": "Variantes `S5-E` e `S5-S` ativas com cálculo de `n`, IC 95% e trava de teto `ALERTA` no banco e no motor.",
+        "entra_mvp2": "Cobertura integral no motor determinístico (`evaluate-mvp2`), sem dependência de inputs manuais.",
     },
 )
 
@@ -789,8 +792,8 @@ def build_glossary_entries() -> list[dict[str, Any]]:
                 "badge_color": f["badge_color"],
                 "definicao": f["regra_fechada"],
                 "detalhe": (
-                    f"{f['excecoes_alerta']} **Ativo no MVP 1:** {f['dados_ativos_mvp1']} "
-                    f"**Entra no MVP 2:** {f['entra_mvp2']}"
+                    f"{f['excecoes_alerta']} **Ativo hoje:** {f['dados_ativos_mvp1']} "
+                    f"**Status Motor MVP 2:** {f['entra_mvp2']}"
                 ),
                 "search_blob": _normalize_text(
                     " ".join(
@@ -819,7 +822,7 @@ def build_glossary_entries() -> list[dict[str, Any]]:
                 "badge": s["status_mvp"],
                 "badge_color": s["badge_color"],
                 "definicao": s["regra_resumo"],
-                "detalhe": f"**Ativo no MVP 1:** {s['dados_ativos_mvp1']} **Entra no MVP 2:** {s['entra_mvp2']}",
+                "detalhe": f"**Ativo hoje:** {s['dados_ativos_mvp1']} **Status Motor MVP 2:** {s['entra_mvp2']}",
                 "search_blob": _normalize_text(
                     " ".join(
                         [
