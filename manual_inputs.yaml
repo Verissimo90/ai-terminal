@@ -1,7 +1,8 @@
 # Entradas manuais e semimanuais do AI Terminal (Contrato v1.1)
-# Todos os registros abaixo foram extraídos exclusivamente de fontes primárias (SEC EDGAR 10-Q/10-K/6-K)
-# com data_publicacao real (filed_at) e fonte_url exata do filing, sem estimativas ou interpolações.
-# Entradas anteriores à tag git `thesis-v1` (2026-12-18) marcadas com `in_sample: true`.
+# Todos os registros abaixo foram extraídos exclusivamente de fontes primárias verificáveis
+# (SEC EDGAR 10-Q/10-K/8-K/6-K, IFR World Robotics, METR, Epoch AI, SWE-bench, PJM Interconnection)
+# com data_publicacao real (filed_at / data oficial de divulgação) e fonte_url exata, sem estimativas.
+# Entradas anteriores à tag git `thesis-v1` (2026-12-18/19) marcadas com `in_sample: true`.
 #
 # Notas metodológicas auditadas:
 # - receita_nuvem_trimestral (2022Q1-2026Q3):
@@ -9,10 +10,18 @@
 #     * MSFT: Microsoft Cloud (proxy Classe C, is_proxy: true; 100% consistente após reorgs de ago/2024 e set/2026).
 #     * GOOGL: segmento Google Cloud (proxy Classe C, is_proxy: true; inclui Workspace). Q4 derivado via FY - 9M do 10-K.
 # - rpo_backlog_trimestral (AMZN, 2022Q1-2026Q3):
-#     * RPO de contratos > 1 ano (primariamente AWS, Note 1 Unearned Revenue). Ausente do endpoint companyfacts
-#       após 2020Q2 devido ao eixo dimensional StartDateAxis; preenchido diretamente dos 10-Q/10-K oficiais.
+#     * RPO de contratos > 1 ano (primariamente AWS, Note 1 Unearned Revenue).
+# - emissores_estrangeiros_3_campos (TSM, ASML, ASX, 2024Q1-2026Q3, moeda nativa TWD/EUR):
+#     * Receita, GrossProfit, CFO e CAPEX (PPE) extraídos dos Form 6-K oficiais na SEC EDGAR;
+#       convertidos para USD via FRED DEXTAUS (TWD / taxa) e DEXUSEU (EUR * taxa) em MEDIA_PERIODO.
 # - tsmc_receita_mensal (TSM, 2024-01 a 2026-11, em TWD exato):
-#     * Receita líquida consolidada mensal da seção regulatória (NT$ mil * 1.000) dos Form 6-K oficiais da TSMC na SEC.
+#     * Receita líquida consolidada mensal (NT$ mil * 1.000) dos Form 6-K oficiais da TSMC na SEC.
+# - arr_ciberseguranca (CRWD 2023Q1-2026Q3; PANW 2024Q2-2026Q3):
+#     * CRWD: Ending ARR exato dos 10-Q/10-K (SEC EDGAR).
+#     * PANW: Next-Gen Security ARR dos 10-Q/10-K/8-K (SEC EDGAR; divulgação em filings SEC iniciada em Q4 FY24 = 2024Q2).
+# - p1_benchmarks (P1.1 METR-Horizon-v1.1; P1.2 Epoch AI GPQA Diamond S_ref>=56%; P1.3 SWE-bench Verified mini-SWE-agent >=65%).
+# - p2_leiloes_pjm (PJM BRA Delivery Years 2024/2025 a 2028/2029, Rest of RTO US$/MW-dia UCAP).
+# - p6_ifr_robotica (IFR World Robotics instalações globais anuais de robôs industriais, 2022-2025).
 
 versao: '1.1'
 receita_nuvem_trimestral:
@@ -777,7 +786,436 @@ rpo_backlog_trimestral:
   fonte_url: https://www.sec.gov/Archives/edgar/data/1018724/000101872426000040/R32.htm
   data_publicacao: '2026-10-30'
   observacao: 'RPO contratos > 1 ano (primariamente AWS; vida média pond. 6,1 anos): US$ 578,0 bi'
-emissores_estrangeiros_3_campos: []
+emissores_estrangeiros_3_campos:
+- ticker: TSM
+  periodo: 2024Q1
+  moeda: TWD
+  receita: 592644000000
+  GrossProfit: 314505000000
+  cfo: 436310000000
+  capex: 181300000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-24-000046)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617924000046/a1q24e_withguidancexfinal.htm
+  data_publicacao: '2024-04-18'
+  observacao: 'TSMC 1Q24 Form 6-K (NT$ mi: Rev 592.644, GP 314.505; CFO 436,31 bi, CAPEX 181,30 bi na apres. 6-K)'
+- ticker: TSM
+  periodo: 2024Q2
+  moeda: TWD
+  receita: 673510000000
+  GrossProfit: 358125000000
+  cfo: 377670000000
+  capex: 205680000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-24-000083)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617924000083/a2q24e_withguidancexfinal.htm
+  data_publicacao: '2024-07-18'
+  observacao: 'TSMC 2Q24 Form 6-K (NT$ mi: Rev 673.510, GP 358.125; CFO 377,67 bi, CAPEX 205,68 bi na apres. 6-K)'
+- ticker: TSM
+  periodo: 2024Q3
+  moeda: TWD
+  receita: 759692000000
+  GrossProfit: 439345000000
+  cfo: 391990000000
+  capex: 207080000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-24-000116)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617924000116/a3q24e_withguidancexfinal.htm
+  data_publicacao: '2024-10-17'
+  observacao: 'TSMC 3Q24 Form 6-K (NT$ mi: Rev 759.692, GP 439.345; CFO 391,99 bi, CAPEX 207,08 bi na apres. 6-K)'
+- ticker: TSM
+  periodo: 2024Q4
+  moeda: TWD
+  receita: 868461000000
+  GrossProfit: 512379000000
+  cfo: 620210000000
+  capex: 361950000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-25-000004)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617925000004/a4q24e_withguidancexfinal.htm
+  data_publicacao: '2025-01-16'
+  observacao: 'TSMC 4Q24 Form 6-K (NT$ mi: Rev 868.461, GP 512.379; CFO 620,21 bi, CAPEX 361,95 bi na apres. 6-K)'
+- ticker: TSM
+  periodo: 2025Q1
+  moeda: TWD
+  receita: 839254000000
+  GrossProfit: 493395000000
+  cfo: 625570000000
+  capex: 330830000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-25-000035)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617925000035/a1q25e_withguidancexfinal.htm
+  data_publicacao: '2025-04-17'
+  observacao: 'TSMC 1Q25 Form 6-K (NT$ mi: Rev 839.254, GP 493.395; CFO 625,57 bi, CAPEX 330,83 bi na apres. 6-K)'
+- ticker: TSM
+  periodo: 2025Q2
+  moeda: TWD
+  receita: 933792000000
+  GrossProfit: 547369000000
+  cfo: 497070000000
+  capex: 297220000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-25-000082)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617925000082/a2q25e_withguidancexfinal.htm
+  data_publicacao: '2025-07-17'
+  observacao: 'TSMC 2Q25 Form 6-K (NT$ mi: Rev 933.792, GP 547.369; CFO 497,07 bi e CAPEX 297,22 bi conf. FS 2Q25 6M-1Q e apres. 3Q25)'
+- ticker: TSM
+  periodo: 2025Q3
+  moeda: TWD
+  receita: 989918000000
+  GrossProfit: 588543000000
+  cfo: 426830000000
+  capex: 287450000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-25-000116)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617925000116/a3q25e_withguidancexfinal.htm
+  data_publicacao: '2025-10-16'
+  observacao: 'TSMC 3Q25 Form 6-K (NT$ mi: Rev 989.918, GP 588.543; CFO 426,83 bi, CAPEX 287,45 bi na apres. 6-K)'
+- ticker: TSM
+  periodo: 2025Q4
+  moeda: TWD
+  receita: 1046090000000
+  GrossProfit: 651987000000
+  cfo: 725510000000
+  capex: 356910000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-26-000008)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617926000008/a4q25e_withguidancexfinal.htm
+  data_publicacao: '2026-01-15'
+  observacao: 'TSMC 4Q25 Form 6-K (NT$ mi: Rev 1.046.090, GP 651.987; CFO 725,51 bi, CAPEX 356,91 bi na apres. 6-K)'
+- ticker: TSM
+  periodo: 2026Q1
+  moeda: TWD
+  receita: 1134103000000
+  GrossProfit: 751295000000
+  cfo: 698970000000
+  capex: 350760000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-26-000199)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617926000199/a1q26e_withguidancexfinal.htm
+  data_publicacao: '2026-04-16'
+  observacao: 'TSMC 1Q26 Form 6-K (NT$ mi: Rev 1.134.103, GP 751.295; CFO 698,97 bi, CAPEX 350,76 bi na apres. 6-K)'
+- ticker: TSM
+  periodo: 2026Q2
+  moeda: TWD
+  receita: 1270381000000
+  GrossProfit: 860311000000
+  cfo: 783360000000
+  capex: 496000000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-26-000451)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617926000451/a2q26e_withguidancexfinal.htm
+  data_publicacao: '2026-07-16'
+  observacao: 'TSMC 2Q26 Form 6-K (NT$ mi: Rev 1.270.381, GP 860.311; CFO 783,36 bi, CAPEX 496,00 bi na apres. 6-K)'
+- ticker: TSM
+  periodo: 2026Q3
+  moeda: TWD
+  receita: 1494243000000
+  GrossProfit: 992379000000
+  cfo: 919770000000
+  capex: 443210000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR TSM Form 6-K (0001046179-26-000726)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617926000726/a3q26e_withguidancexfinal.htm
+  data_publicacao: '2026-10-15'
+  observacao: 'TSMC 3Q26 Form 6-K (NT$ mi: Rev 1.494.243, GP 992.379; CFO 919,77 bi, CAPEX 443,21 bi na apres. 6-K)'
+- ticker: ASML
+  periodo: 2024Q1
+  moeda: EUR
+  receita: 5290000000
+  GrossProfit: 2696600000
+  cfo: -251900000
+  capex: 417300000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR ASML Form 6-K (0000937966-24-000013)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/937966/000093796624000013/financialstatementsusgaapq.htm
+  data_publicacao: '2024-04-17'
+  observacao: 'ASML 1Q24 Form 6-K US GAAP (EUR mi: Rev 5.290,0, GP 2.696,6, CFO -251,9, CAPEX PPE 417,3)'
+- ticker: ASML
+  periodo: 2024Q2
+  moeda: EUR
+  receita: 6242800000
+  GrossProfit: 3212200000
+  cfo: 923400000
+  capex: 531000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR ASML Form 6-K (0000937966-24-000019)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/937966/000093796624000019/financialstatementsusgaapq.htm
+  data_publicacao: '2024-07-17'
+  observacao: 'ASML 2Q24 Form 6-K US GAAP (EUR mi: Rev 6.242,8, GP 3.212,2, CFO 923,4, CAPEX PPE 531,0)'
+- ticker: ASML
+  periodo: 2024Q3
+  moeda: EUR
+  receita: 7467300000
+  GrossProfit: 3793400000
+  cfo: 949900000
+  capex: 414900000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR ASML Form 6-K (0000937966-24-000022)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/937966/000093796624000022/financialstatementsusgaapq.htm
+  data_publicacao: '2024-10-15'
+  observacao: 'ASML 3Q24 Form 6-K US GAAP (EUR mi: Rev 7.467,3, GP 3.793,4, CFO 949,9, CAPEX PPE 414,9)'
+- ticker: ASML
+  periodo: 2024Q4
+  moeda: EUR
+  receita: 9262800000
+  GrossProfit: 4789800000
+  cfo: 9544800000
+  capex: 704000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR ASML Form 6-K (0000937966-25-000003)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/937966/000093796625000003/financialstatementsusgaapq.htm
+  data_publicacao: '2025-01-29'
+  observacao: 'ASML 4Q24 Form 6-K US GAAP (EUR mi: Rev 9.262,8, GP 4.789,8, CFO 9.544,8, CAPEX PPE 704,0)'
+- ticker: ASML
+  periodo: 2025Q1
+  moeda: EUR
+  receita: 7741500000
+  GrossProfit: 4179700000
+  cfo: -58600000
+  capex: 415000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR ASML Form 6-K (0000937966-25-000014)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/937966/000093796625000014/financialstatementsusgaapq.htm
+  data_publicacao: '2025-04-16'
+  observacao: 'ASML 1Q25 Form 6-K US GAAP (EUR mi: Rev 7.741,5, GP 4.179,7, CFO -58,6, CAPEX PPE 415,0)'
+- ticker: ASML
+  periodo: 2025Q2
+  moeda: EUR
+  receita: 7691700000
+  GrossProfit: 4129500000
+  cfo: 747700000
+  capex: 414800000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR ASML Form 6-K (0001628280-25-034992)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/937966/000162828025034992/financialstatementsusgaa.htm
+  data_publicacao: '2025-07-16'
+  observacao: 'ASML 2Q25 Form 6-K US GAAP (EUR mi: Rev 7.691,7, GP 4.129,5, CFO 747,7, CAPEX PPE 414,8)'
+- ticker: ASML
+  periodo: 2025Q3
+  moeda: EUR
+  receita: 7516000000
+  GrossProfit: 3880300000
+  cfo: 559100000
+  capex: 295900000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR ASML Form 6-K (0001628280-25-045043)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/937966/000162828025045043/financialstatementsusgaa.htm
+  data_publicacao: '2025-10-15'
+  observacao: 'ASML 3Q25 Form 6-K US GAAP (EUR mi: Rev 7.516,0, GP 3.880,3, CFO 559,1, CAPEX PPE 295,9)'
+- ticker: ASML
+  periodo: 2025Q4
+  moeda: EUR
+  receita: 9718100000
+  GrossProfit: 5068600000
+  cfo: 11410300000
+  capex: 447900000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR ASML Form 6-K (0001628280-26-003701)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/937966/000162828026003701/financialstatementsusgaa.htm
+  data_publicacao: '2026-01-28'
+  observacao: 'ASML 4Q25 Form 6-K US GAAP (EUR mi: Rev 9.718,1, GP 5.068,6, CFO 11.410,3, CAPEX PPE 447,9)'
+- ticker: ASML
+  periodo: 2026Q1
+  moeda: EUR
+  receita: 8766900000
+  GrossProfit: 4645000000
+  cfo: -2185600000
+  capex: 402400000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR ASML Form 6-K (0001628280-26-025147)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/937966/000162828026025147/financialstatementsusgaa.htm
+  data_publicacao: '2026-04-15'
+  observacao: 'ASML 1Q26 Form 6-K US GAAP (EUR mi: Rev 8.766,9, GP 4.645,0, CFO -2.185,6, CAPEX PPE 402,4)'
+- ticker: ASML
+  periodo: 2026Q2
+  moeda: EUR
+  receita: 9326500000
+  GrossProfit: 5035400000
+  cfo: 1703000000
+  capex: 299400000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR ASML Form 6-K (0001628280-26-048235)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/937966/000162828026048235/financialstatementsusgaa.htm
+  data_publicacao: '2026-07-15'
+  observacao: 'ASML 2Q26 Form 6-K US GAAP (EUR mi: Rev 9.326,5, GP 5.035,4, CFO 1.703,0, CAPEX PPE 299,4)'
+- ticker: ASML
+  periodo: 2026Q3
+  moeda: EUR
+  receita: 11662000000
+  GrossProfit: 6699800000
+  cfo: 11797600000
+  capex: 413300000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR ASML Form 6-K (0001628280-26-065813)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/937966/000162828026065813/financial_statementsxusx.htm
+  data_publicacao: '2026-10-14'
+  observacao: 'ASML 3Q26 Form 6-K US GAAP (EUR mi: Rev 11.662,0, GP 6.699,8, CFO 11.797,6, CAPEX PPE 413,3)'
+- ticker: ASX
+  periodo: 2024Q1
+  moeda: TWD
+  receita: 132803000000
+  GrossProfit: 20868000000
+  cfo: 16694000000
+  capex: 12513000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR ASX Form 6-K (0000950103-24-005702)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1122411/000095010324005702/dp210278_6k.htm
+  data_publicacao: '2024-04-25'
+  observacao: 'ASE Technology 1Q24 Form 6-K (NT$ mi: Rev 132.803, GP 20.868, CFO 16.694, CAPEX PPE 12.513)'
+- ticker: ASX
+  periodo: 2024Q2
+  moeda: TWD
+  receita: 140238000000
+  GrossProfit: 23066000000
+  cfo: 16786000000
+  capex: 14786000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR ASX Form 6-K (0000950103-24-010716)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1122411/000095010324010716/dp215231_6k.htm
+  data_publicacao: '2024-07-25'
+  observacao: 'ASE Technology 2Q24 Form 6-K (NT$ mi: Rev 140.238, GP 23.066, CFO 16.786, CAPEX PPE 14.786)'
+- ticker: ASX
+  periodo: 2024Q3
+  moeda: TWD
+  receita: 160105000000
+  GrossProfit: 26432000000
+  cfo: 22062000000
+  capex: 19769000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR ASX Form 6-K (0000950103-24-015656)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1122411/000095010324015656/dp220100_6k.htm
+  data_publicacao: '2024-10-31'
+  observacao: 'ASE Technology 3Q24 Form 6-K (NT$ mi: Rev 160.105, GP 26.432, CFO 22.062, CAPEX PPE 19.769)'
+- ticker: ASX
+  periodo: 2024Q4
+  moeda: TWD
+  receita: 162264000000
+  GrossProfit: 26631000000
+  cfo: 35245000000
+  capex: 31546000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR ASX Form 6-K (0000950103-25-001937)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1122411/000095010325001937/dp224882_6k.htm
+  data_publicacao: '2025-02-13'
+  observacao: 'ASE Technology 4Q24 Form 6-K (NT$ mi: Rev 162.264, GP 26.631, CFO 35.245, CAPEX PPE 31.546)'
+- ticker: ASX
+  periodo: 2025Q1
+  moeda: TWD
+  receita: 148153000000
+  GrossProfit: 24893000000
+  cfo: 19973000000
+  capex: 36349000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR ASX Form 6-K (0000950103-25-005459)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1122411/000095010325005459/dp228293_6k.htm
+  data_publicacao: '2025-04-30'
+  observacao: 'ASE Technology 1Q25 Form 6-K (NT$ mi: Rev 148.153, GP 24.893, CFO 19.973, CAPEX PPE 36.349)'
+- ticker: ASX
+  periodo: 2025Q2
+  moeda: TWD
+  receita: 150750000000
+  GrossProfit: 25687000000
+  cfo: 36845000000
+  capex: 43104000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR ASX Form 6-K (0000950103-25-009595)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1122411/000095010325009595/dp232391_6k.htm
+  data_publicacao: '2025-07-31'
+  observacao: 'ASE Technology 2Q25 Form 6-K (NT$ mi: Rev 150.750, GP 25.687, CFO 36.845, CAPEX PPE 43.104)'
+- ticker: ASX
+  periodo: 2025Q3
+  moeda: TWD
+  receita: 168569000000
+  GrossProfit: 28877000000
+  cfo: 14626000000
+  capex: 44920000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR ASX Form 6-K (0000950103-25-013870)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1122411/000095010325013870/dp236570_6k.htm
+  data_publicacao: '2025-10-30'
+  observacao: 'ASE Technology 3Q25 Form 6-K (NT$ mi: Rev 168.569, GP 28.877, CFO 14.626, CAPEX PPE 44.920)'
+- ticker: ASX
+  periodo: 2025Q4
+  moeda: TWD
+  receita: 177915000000
+  GrossProfit: 34736000000
+  cfo: 70805000000
+  capex: 37776000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR ASX Form 6-K (0000950103-26-001661)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1122411/000095010326001661/dp241159_6k.htm
+  data_publicacao: '2026-02-05'
+  observacao: 'ASE Technology 4Q25 Form 6-K (NT$ mi: Rev 177.915, GP 34.736, CFO 70.805, CAPEX PPE 37.776)'
+- ticker: ASX
+  periodo: 2026Q1
+  moeda: TWD
+  receita: 173662000000
+  GrossProfit: 34850000000
+  cfo: 36387000000
+  capex: 44092000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR ASX Form 6-K (0000950103-26-006339)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1122411/000095010326006339/dp245865_6k.htm
+  data_publicacao: '2026-04-29'
+  observacao: 'ASE Technology 1Q26 Form 6-K (NT$ mi: Rev 173.662, GP 34.850, CFO 36.387, CAPEX PPE 44.092)'
+- ticker: ASX
+  periodo: 2026Q2
+  moeda: TWD
+  receita: 191064000000
+  GrossProfit: 40150000000
+  cfo: 47014000000
+  capex: 79849000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR ASX Form 6-K (0000950103-26-011351)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1122411/000095010326011351/dp250868_6k.htm
+  data_publicacao: '2026-07-30'
+  observacao: 'ASE Technology 2Q26 Form 6-K (NT$ mi: Rev 191.064, GP 40.150, CFO 47.014, CAPEX PPE 79.849)'
+- ticker: ASX
+  periodo: 2026Q3
+  moeda: TWD
+  receita: 244161000000
+  GrossProfit: 53967000000
+  cfo: 50462000000
+  capex: 125852000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR ASX Form 6-K (0000950103-26-016324)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1122411/000095010326016324/dp255760_6k.htm
+  data_publicacao: '2026-10-29'
+  observacao: 'ASE Technology 3Q26 Form 6-K (NT$ mi: Rev 244.161, GP 53.967, CFO 50.462, CAPEX PPE 125.852)'
 tsmc_receita_mensal:
 - periodo: 2024-01
   valor_twd: 215785127000
@@ -1059,10 +1497,570 @@ tsmc_receita_mensal:
   fonte_url: https://www.sec.gov/Archives/edgar/data/1046179/000104617926000870/tsm-revenue20261210.htm
   data_publicacao: '2026-12-10'
   observacao: 'TSMC Monthly Revenue Report consolidado: NT$ 561,906,541 mil (NT$ 561,907 mi)'
-arr_ciberseguranca: []
+arr_ciberseguranca:
+- ticker: CRWD
+  metrica: ARR
+  periodo: 2023Q1
+  valor_usd: 2733931000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR CRWD 10-Q (0001535527-23-000014)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1535527/000153552723000014/crwd-20230430.htm
+  data_publicacao: '2023-06-01'
+  observacao: 'Ending ARR Q1 FY24 (30/04/2023): US$ 2.733.931 mil (+42% YoY)'
+- ticker: CRWD
+  metrica: ARR
+  periodo: 2023Q2
+  valor_usd: 2930132000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR CRWD 10-Q (0001535527-23-000020)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1535527/000153552723000020/crwd-20230731.htm
+  data_publicacao: '2023-08-31'
+  observacao: 'Ending ARR Q2 FY24 (31/07/2023): US$ 2.930.132 mil (+37% YoY)'
+- ticker: CRWD
+  metrica: ARR
+  periodo: 2023Q3
+  valor_usd: 3153243000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR CRWD 10-Q (0001535527-23-000026)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1535527/000153552723000026/crwd-20231031.htm
+  data_publicacao: '2023-11-29'
+  observacao: 'Ending ARR Q3 FY24 (31/10/2023): US$ 3.153.243 mil (+35% YoY)'
+- ticker: CRWD
+  metrica: ARR
+  periodo: 2023Q4
+  valor_usd: 3435150000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR CRWD 10-K (0001535527-24-000007)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1535527/000153552724000007/crwd-20240131.htm
+  data_publicacao: '2024-03-07'
+  observacao: 'Ending ARR Q4 FY24 (31/01/2024): US$ 3.435.150 mil (+34% YoY)'
+- ticker: CRWD
+  metrica: ARR
+  periodo: 2024Q1
+  valor_usd: 3646881000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR CRWD 10-Q (0001535527-24-000013)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1535527/000153552724000013/crwd-20240430.htm
+  data_publicacao: '2024-06-05'
+  observacao: 'Ending ARR Q1 FY25 (30/04/2024): US$ 3.646.881 mil (+33% YoY)'
+- ticker: CRWD
+  metrica: ARR
+  periodo: 2024Q2
+  valor_usd: 3864512000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR CRWD 10-Q (0001535527-24-000020)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1535527/000153552724000020/crwd-20240731.htm
+  data_publicacao: '2024-08-29'
+  observacao: 'Ending ARR Q2 FY25 (31/07/2024): US$ 3.864.512 mil (+32% YoY)'
+- ticker: CRWD
+  metrica: ARR
+  periodo: 2024Q3
+  valor_usd: 4017540000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR CRWD 10-Q (0001535527-24-000026)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1535527/000153552724000026/crwd-20241031.htm
+  data_publicacao: '2024-11-27'
+  observacao: 'Ending ARR Q3 FY25 (31/10/2024): US$ 4.017.540 mil (+27% YoY)'
+- ticker: CRWD
+  metrica: ARR
+  periodo: 2024Q4
+  valor_usd: 4241838000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR CRWD 10-K (0001535527-25-000009)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1535527/000153552725000009/crwd-20250131.htm
+  data_publicacao: '2025-03-10'
+  observacao: 'Ending ARR Q4 FY25 (31/01/2025): US$ 4.241.838 mil (+23% YoY)'
+- ticker: CRWD
+  metrica: ARR
+  periodo: 2025Q1
+  valor_usd: 4435596000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR CRWD 10-Q (0001535527-25-000019)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1535527/000153552725000019/crwd-20250430.htm
+  data_publicacao: '2025-06-04'
+  observacao: 'Ending ARR Q1 FY26 (30/04/2025): US$ 4.435.596 mil (+22% YoY)'
+- ticker: CRWD
+  metrica: ARR
+  periodo: 2025Q2
+  valor_usd: 4656682000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR CRWD 10-Q (0001535527-25-000025)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1535527/000153552725000025/crwd-20250731.htm
+  data_publicacao: '2025-08-28'
+  observacao: 'Ending ARR Q2 FY26 (31/07/2025): US$ 4.656.682 mil (+20% YoY)'
+- ticker: CRWD
+  metrica: ARR
+  periodo: 2025Q3
+  valor_usd: 4922006000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR CRWD 10-Q (0001535527-25-000033)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1535527/000153552725000033/crwd-20251031.htm
+  data_publicacao: '2025-12-03'
+  observacao: 'Ending ARR Q3 FY26 (31/10/2025): US$ 4.922.006 mil (+23% YoY)'
+- ticker: CRWD
+  metrica: ARR
+  periodo: 2025Q4
+  valor_usd: 5252751000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR CRWD 10-K (0001535527-26-000010)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1535527/000153552726000010/crwd-20260131.htm
+  data_publicacao: '2026-03-05'
+  observacao: 'Ending ARR Q4 FY26 (31/01/2026): US$ 5.252.751 mil (+24% YoY)'
+- ticker: CRWD
+  metrica: ARR
+  periodo: 2026Q1
+  valor_usd: 5508596000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR CRWD 10-Q (0001535527-26-000025)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1535527/000153552726000025/crwd-20260430.htm
+  data_publicacao: '2026-06-04'
+  observacao: 'Ending ARR Q1 FY27 (30/04/2026): US$ 5.508.596 mil (+24% YoY)'
+- ticker: CRWD
+  metrica: ARR
+  periodo: 2026Q2
+  valor_usd: 5841421000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR CRWD 10-Q (0001535527-26-000031)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1535527/000153552726000031/crwd-20260731.htm
+  data_publicacao: '2026-08-27'
+  observacao: 'Ending ARR Q2 FY27 (31/07/2026): US$ 5.841.421 mil (+25% YoY)'
+- ticker: CRWD
+  metrica: ARR
+  periodo: 2026Q3
+  valor_usd: 6260640000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR CRWD 10-Q (0001535527-26-000038)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1535527/000153552726000038/crwd-20261031.htm
+  data_publicacao: '2026-11-23'
+  observacao: 'Ending ARR Q3 FY27 (31/10/2026): US$ 6.260.640 mil (+27% YoY)'
+- ticker: PANW
+  metrica: NGS_ARR
+  periodo: 2024Q2
+  valor_usd: 4200000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR PANW 8-K (0001327567-24-000023)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1327567/000132756724000023/ex991q424earningsrelease.htm
+  data_publicacao: '2024-08-19'
+  observacao: 'Next-Gen Security ARR Q4 FY24 (31/07/2024): US$ 4,2 bi (+43% YoY; conf. 10-Q Q1 FY25 e 10-K FY25)'
+- ticker: PANW
+  metrica: NGS_ARR
+  periodo: 2024Q3
+  valor_usd: 4500000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR PANW 10-Q (0001327567-24-000040)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1327567/000132756724000040/panw-20241031.htm
+  data_publicacao: '2024-11-21'
+  observacao: 'Next-Gen Security ARR Q1 FY25 (31/10/2024): US$ 4,5 bi (Key Financial Metrics)'
+- ticker: PANW
+  metrica: NGS_ARR
+  periodo: 2024Q4
+  valor_usd: 4800000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR PANW 10-Q (0001327567-25-000010)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1327567/000132756725000010/panw-20250131.htm
+  data_publicacao: '2025-02-14'
+  observacao: 'Next-Gen Security ARR Q2 FY25 (31/01/2025): US$ 4,8 bi (Key Financial Metrics)'
+- ticker: PANW
+  metrica: NGS_ARR
+  periodo: 2025Q1
+  valor_usd: 5100000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR PANW 10-Q (0001327567-25-000017)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1327567/000132756725000017/panw-20250430.htm
+  data_publicacao: '2025-05-21'
+  observacao: 'Next-Gen Security ARR Q3 FY25 (30/04/2025): US$ 5,1 bi (Key Financial Metrics)'
+- ticker: PANW
+  metrica: NGS_ARR
+  periodo: 2025Q2
+  valor_usd: 5600000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR PANW 10-K (0001327567-25-000027)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1327567/000132756725000027/panw-20250731.htm
+  data_publicacao: '2025-08-29'
+  observacao: 'Next-Gen Security ARR Q4 FY25 (31/07/2025): US$ 5,6 bi (Key Financial Metrics; comparativo FY24 = 4,2 bi)'
+- ticker: PANW
+  metrica: NGS_ARR
+  periodo: 2025Q3
+  valor_usd: 5900000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR PANW 10-Q (0001327567-25-000035)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1327567/000132756725000035/panw-20251031.htm
+  data_publicacao: '2025-11-20'
+  observacao: 'Next-Gen Security ARR Q1 FY26 (31/10/2025): US$ 5,9 bi (Key Financial Metrics)'
+- ticker: PANW
+  metrica: NGS_ARR
+  periodo: 2025Q4
+  valor_usd: 6300000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR PANW 10-Q (0001327567-26-000005)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1327567/000132756726000005/panw-20260131.htm
+  data_publicacao: '2026-02-18'
+  observacao: 'Next-Gen Security ARR Q2 FY26 (31/01/2026): US$ 6,3 bi (Key Financial Metrics)'
+- ticker: PANW
+  metrica: NGS_ARR
+  periodo: 2026Q1
+  valor_usd: 8100000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR PANW 10-Q (0001327567-26-000015)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1327567/000132756726000015/panw-20260430.htm
+  data_publicacao: '2026-06-03'
+  observacao: 'Next-Gen Security ARR Q3 FY26 (30/04/2026): US$ 8,1 bi (inclui US$ 1,6 bi de CyberArk e Chronosphere)'
+- ticker: PANW
+  metrica: NGS_ARR
+  periodo: 2026Q2
+  valor_usd: 9100000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR PANW 10-K (0001327567-26-000023)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1327567/000132756726000023/panw-20260731.htm
+  data_publicacao: '2026-09-10'
+  observacao: 'Next-Gen Security ARR Q4 FY26 (31/07/2026): US$ 9,1 bi (Key Financial Metrics; 8-K reporta 9,10 bi)'
+- ticker: PANW
+  metrica: NGS_ARR
+  periodo: 2026Q3
+  valor_usd: 9700000000
+  classe_dado: A
+  in_sample: true
+  fonte: SEC EDGAR PANW 10-Q (0001327567-26-000033)
+  fonte_url: https://www.sec.gov/Archives/edgar/data/1327567/000132756726000033/panw-20261031.htm
+  data_publicacao: '2026-11-19'
+  observacao: 'Next-Gen Security ARR Q1 FY27 (31/10/2026): US$ 9,7 bi (Key Financial Metrics; 8-K reporta 9,73 bi)'
 arr_privados: []
 vida_util_servidores: []
 flags_circularidade: []
-p1_benchmarks: []
-p2_leiloes_pjm: []
-p6_ifr_robotica: []
+p1_benchmarks:
+- entidade: METR
+  metrica: P1.1
+  periodo: '2023-03-14'
+  valor: 3.987
+  classe_dado: C
+  in_sample: true
+  fonte: METR Time Horizons (METR-Horizon-v1.1 benchmark_results_1_1.yaml)
+  fonte_url: https://metr.org/assets/benchmark_results_1_1.yaml
+  data_publicacao: '2023-03-14'
+  observacao: 'Horizonte p50 (sucesso 50%) SOTA H(t) em minutos: 3.987 min (gpt_4; doubling_time 2023+ = 128,74 dias).'
+- entidade: METR
+  metrica: P1.1
+  periodo: '2023-11-06'
+  valor: 4.045
+  classe_dado: C
+  in_sample: true
+  fonte: METR Time Horizons (METR-Horizon-v1.1 benchmark_results_1_1.yaml)
+  fonte_url: https://metr.org/assets/benchmark_results_1_1.yaml
+  data_publicacao: '2023-11-06'
+  observacao: 'Horizonte p50 (sucesso 50%) SOTA H(t) em minutos: 4.045 min (gpt_4_1106_inspect; doubling_time 2023+ = 128,74 dias).'
+- entidade: METR
+  metrica: P1.1
+  periodo: '2024-05-13'
+  valor: 6.991
+  classe_dado: C
+  in_sample: true
+  fonte: METR Time Horizons (METR-Horizon-v1.1 benchmark_results_1_1.yaml)
+  fonte_url: https://metr.org/assets/benchmark_results_1_1.yaml
+  data_publicacao: '2024-05-13'
+  observacao: 'Horizonte p50 (sucesso 50%) SOTA H(t) em minutos: 6.991 min (gpt_4o_inspect; doubling_time 2023+ = 128,74 dias).'
+- entidade: METR
+  metrica: P1.1
+  periodo: '2024-06-20'
+  valor: 11.395
+  classe_dado: C
+  in_sample: true
+  fonte: METR Time Horizons (METR-Horizon-v1.1 benchmark_results_1_1.yaml)
+  fonte_url: https://metr.org/assets/benchmark_results_1_1.yaml
+  data_publicacao: '2024-06-20'
+  observacao: 'Horizonte p50 (sucesso 50%) SOTA H(t) em minutos: 11.395 min (claude_3_5_sonnet_20240620_inspect; doubling_time 2023+ = 128,74 dias).'
+- entidade: METR
+  metrica: P1.1
+  periodo: '2024-09-12'
+  valor: 20.327
+  classe_dado: C
+  in_sample: true
+  fonte: METR Time Horizons (METR-Horizon-v1.1 benchmark_results_1_1.yaml)
+  fonte_url: https://metr.org/assets/benchmark_results_1_1.yaml
+  data_publicacao: '2024-09-12'
+  observacao: 'Horizonte p50 (sucesso 50%) SOTA H(t) em minutos: 20.327 min (o1_preview; doubling_time 2023+ = 128,74 dias).'
+- entidade: METR
+  metrica: P1.1
+  periodo: '2024-10-22'
+  valor: 20.523
+  classe_dado: C
+  in_sample: true
+  fonte: METR Time Horizons (METR-Horizon-v1.1 benchmark_results_1_1.yaml)
+  fonte_url: https://metr.org/assets/benchmark_results_1_1.yaml
+  data_publicacao: '2024-10-22'
+  observacao: 'Horizonte p50 (sucesso 50%) SOTA H(t) em minutos: 20.523 min (claude_3_5_sonnet_20241022_inspect; doubling_time 2023+ = 128,74 dias).'
+- entidade: METR
+  metrica: P1.1
+  periodo: '2024-12-05'
+  valor: 38.832
+  classe_dado: C
+  in_sample: true
+  fonte: METR Time Horizons (METR-Horizon-v1.1 benchmark_results_1_1.yaml)
+  fonte_url: https://metr.org/assets/benchmark_results_1_1.yaml
+  data_publicacao: '2024-12-05'
+  observacao: 'Horizonte p50 (sucesso 50%) SOTA H(t) em minutos: 38.832 min (o1_inspect; doubling_time 2023+ = 128,74 dias).'
+- entidade: METR
+  metrica: P1.1
+  periodo: '2025-02-24'
+  valor: 60.389
+  classe_dado: C
+  in_sample: true
+  fonte: METR Time Horizons (METR-Horizon-v1.1 benchmark_results_1_1.yaml)
+  fonte_url: https://metr.org/assets/benchmark_results_1_1.yaml
+  data_publicacao: '2025-02-24'
+  observacao: 'Horizonte p50 (sucesso 50%) SOTA H(t) em minutos: 60.389 min (claude_3_7_sonnet_inspect; doubling_time 2023+ = 128,74 dias).'
+- entidade: METR
+  metrica: P1.1
+  periodo: '2025-04-16'
+  valor: 119.733
+  classe_dado: C
+  in_sample: true
+  fonte: METR Time Horizons (METR-Horizon-v1.1 benchmark_results_1_1.yaml)
+  fonte_url: https://metr.org/assets/benchmark_results_1_1.yaml
+  data_publicacao: '2025-04-16'
+  observacao: 'Horizonte p50 (sucesso 50%) SOTA H(t) em minutos: 119.733 min (o3_inspect; doubling_time 2023+ = 128,74 dias).'
+- entidade: METR
+  metrica: P1.1
+  periodo: '2025-08-07'
+  valor: 203.013
+  classe_dado: C
+  in_sample: true
+  fonte: METR Time Horizons (METR-Horizon-v1.1 benchmark_results_1_1.yaml)
+  fonte_url: https://metr.org/assets/benchmark_results_1_1.yaml
+  data_publicacao: '2025-08-07'
+  observacao: 'Horizonte p50 (sucesso 50%) SOTA H(t) em minutos: 203.013 min (gpt_5_2025_08_07_inspect; doubling_time 2023+ = 128,74 dias).'
+- entidade: METR
+  metrica: P1.1
+  periodo: '2025-11-18'
+  valor: 224.326
+  classe_dado: C
+  in_sample: true
+  fonte: METR Time Horizons (METR-Horizon-v1.1 benchmark_results_1_1.yaml)
+  fonte_url: https://metr.org/assets/benchmark_results_1_1.yaml
+  data_publicacao: '2025-11-18'
+  observacao: 'Horizonte p50 (sucesso 50%) SOTA H(t) em minutos: 224.326 min (gemini_3_pro; doubling_time 2023+ = 128,74 dias).'
+- entidade: METR
+  metrica: P1.1
+  periodo: '2025-11-24'
+  valor: 292.995
+  classe_dado: C
+  in_sample: true
+  fonte: METR Time Horizons (METR-Horizon-v1.1 benchmark_results_1_1.yaml)
+  fonte_url: https://metr.org/assets/benchmark_results_1_1.yaml
+  data_publicacao: '2025-11-24'
+  observacao: 'Horizonte p50 (sucesso 50%) SOTA H(t) em minutos: 292.995 min (claude_opus_4_5_inspect; doubling_time 2023+ = 128,74 dias).'
+- entidade: METR
+  metrica: P1.1
+  periodo: '2025-12-11'
+  valor: 352.249
+  classe_dado: C
+  in_sample: true
+  fonte: METR Time Horizons (METR-Horizon-v1.1 benchmark_results_1_1.yaml)
+  fonte_url: https://metr.org/assets/benchmark_results_1_1.yaml
+  data_publicacao: '2025-12-11'
+  observacao: 'Horizonte p50 (sucesso 50%) SOTA H(t) em minutos: 352.249 min (gpt_5_2; doubling_time 2023+ = 128,74 dias).'
+- entidade: METR
+  metrica: P1.1
+  periodo: '2026-02-05'
+  valor: 718.807
+  classe_dado: C
+  in_sample: true
+  fonte: METR Time Horizons (METR-Horizon-v1.1 benchmark_results_1_1.yaml)
+  fonte_url: https://metr.org/assets/benchmark_results_1_1.yaml
+  data_publicacao: '2026-02-05'
+  observacao: 'Horizonte p50 (sucesso 50%) SOTA H(t) em minutos: 718.807 min (claude_opus_4_6_inspect; doubling_time 2023+ = 128,74 dias).'
+- entidade: METR
+  metrica: P1.1
+  periodo: '2026-04-07'
+  valor: 1044.78
+  classe_dado: C
+  in_sample: true
+  fonte: METR Time Horizons (METR-Horizon-v1.1 benchmark_results_1_1.yaml)
+  fonte_url: https://metr.org/assets/benchmark_results_1_1.yaml
+  data_publicacao: '2026-04-07'
+  observacao: 'Horizonte p50 (sucesso 50%) SOTA H(t) em minutos: 1044.780 min (claude_mythos_preview_early_inspect; doubling_time 2023+ = 128,74 dias).'
+- entidade: EPOCH_AI
+  metrica: P1.2
+  periodo: '2024-06-20'
+  valor: 6.0
+  classe_dado: C
+  in_sample: true
+  fonte: Epoch AI — LLM Inference Price Trends (lowest_price_models_data.csv)
+  fonte_url: https://epoch.ai/data/charts/llm-inference-price-trends/lowest_price_models_data.csv
+  data_publicacao: '2024-06-20'
+  observacao: 'Preço blended 3:1 (3*p_in+p_out)/4 em US$/1M tokens a capacidade constante (GPQA Diamond S_ref >= 56,0%, tier Claude-3.5-Sonnet): Claude-3.5-Sonnet-2024-06 (score 56.0%).'
+- entidade: EPOCH_AI
+  metrica: P1.2
+  periodo: '2024-09-24'
+  valor: 2.19
+  classe_dado: C
+  in_sample: true
+  fonte: Epoch AI — LLM Inference Price Trends (lowest_price_models_data.csv)
+  fonte_url: https://epoch.ai/data/charts/llm-inference-price-trends/lowest_price_models_data.csv
+  data_publicacao: '2024-09-24'
+  observacao: 'Preço blended 3:1 (3*p_in+p_out)/4 em US$/1M tokens a capacidade constante (GPQA Diamond S_ref >= 56,0%, tier Claude-3.5-Sonnet): Gemini-1.5-Pro-2024-09 (score 61.0%).'
+- entidade: EPOCH_AI
+  metrica: P1.2
+  periodo: '2024-12-26'
+  valor: 0.4775
+  classe_dado: C
+  in_sample: true
+  fonte: Epoch AI — LLM Inference Price Trends (lowest_price_models_data.csv)
+  fonte_url: https://epoch.ai/data/charts/llm-inference-price-trends/lowest_price_models_data.csv
+  data_publicacao: '2024-12-26'
+  observacao: 'Preço blended 3:1 (3*p_in+p_out)/4 em US$/1M tokens a capacidade constante (GPQA Diamond S_ref >= 56,0%, tier Claude-3.5-Sonnet): DeepSeek-V3 (score 57.0%).'
+- entidade: EPOCH_AI
+  metrica: P1.2
+  periodo: '2025-02-05'
+  valor: 0.175
+  classe_dado: C
+  in_sample: true
+  fonte: Epoch AI — LLM Inference Price Trends (lowest_price_models_data.csv)
+  fonte_url: https://epoch.ai/data/charts/llm-inference-price-trends/lowest_price_models_data.csv
+  data_publicacao: '2025-02-05'
+  observacao: 'Preço blended 3:1 (3*p_in+p_out)/4 em US$/1M tokens a capacidade constante (GPQA Diamond S_ref >= 56,0%, tier Claude-3.5-Sonnet): Gemini 2.0 Flash (score 62.0%).'
+- entidade: SWE_BENCH_VERIFIED
+  metrica: P1.3
+  periodo: 2025Q3
+  valor: 0.431354
+  classe_dado: C
+  in_sample: true
+  fonte: SWE-bench Verified Leaderboard (mini-SWE-agent, leaderboards.json)
+  fonte_url: https://raw.githubusercontent.com/SWE-bench/swe-bench.github.io/master/data/leaderboards.json
+  data_publicacao: '2025-08-07'
+  observacao: 'Custo por tarefa resolvida em US$ (custo total US$ 140.19 / 325 tarefas resolvidas de 500 = 65.0%, harness fixo mini-SWE-agent, corte >= 65%): GPT 5 (2025-08-07) (medium).'
+- entidade: SWE_BENCH_VERIFIED
+  metrica: P1.3
+  periodo: 2025Q4
+  valor: 0.390812
+  classe_dado: C
+  in_sample: true
+  fonte: SWE-bench Verified Leaderboard (mini-SWE-agent, leaderboards.json)
+  fonte_url: https://raw.githubusercontent.com/SWE-bench/swe-bench.github.io/master/data/leaderboards.json
+  data_publicacao: '2025-12-11'
+  observacao: 'Custo por tarefa resolvida em US$ (custo total US$ 134.83 / 345 tarefas resolvidas de 500 = 69.0%, harness fixo mini-SWE-agent, corte >= 65%): GPT 5.2 (2025-12-11).'
+- entidade: SWE_BENCH_VERIFIED
+  metrica: P1.3
+  periodo: 2026Q1
+  valor: 0.096675
+  classe_dado: C
+  in_sample: true
+  fonte: SWE-bench Verified Leaderboard (mini-SWE-agent, leaderboards.json)
+  fonte_url: https://raw.githubusercontent.com/SWE-bench/swe-bench.github.io/master/data/leaderboards.json
+  data_publicacao: '2026-02-17'
+  observacao: 'Custo por tarefa resolvida em US$ (custo total US$ 36.64 / 379 tarefas resolvidas de 500 = 75.8%, harness fixo mini-SWE-agent, corte >= 65%): MiniMax M2.5 (high).'
+p2_leiloes_pjm:
+- entidade: PJM
+  metrica: PJM_BRA_RTO_RCP
+  periodo: '2023-02-27'
+  valor: 28.92
+  classe_dado: A
+  in_sample: true
+  fonte: PJM Interconnection — 2024/2025 RPM Base Residual Auction Report
+  fonte_url: https://www.pjm.com/-/media/DotCom/markets-ops/rpm/rpm-auction-info/2024-2025/2024-2025-base-residual-auction-report.pdf
+  data_publicacao: '2023-02-27'
+  observacao: 'Leilão PJM BRA Delivery Year 2024/2025: Rest of RTO RCP = US$ 28,92/MW-dia UCAP (Cleared UCAP 147.478,9 MW; margem de reserva 20,4%).'
+- entidade: PJM
+  metrica: PJM_BRA_RTO_RCP
+  periodo: '2024-07-30'
+  valor: 269.92
+  classe_dado: A
+  in_sample: true
+  fonte: PJM Interconnection — 2025/2026 Base Residual Auction Report
+  fonte_url: https://www.pjm.com/-/media/DotCom/markets-ops/rpm/rpm-auction-info/2025-2026/2025-2026-base-residual-auction-report.pdf
+  data_publicacao: '2024-07-30'
+  observacao: 'Leilão PJM BRA Delivery Year 2025/2026: Rest of RTO RCP = US$ 269,92/MW-dia UCAP (+833% vs 24/25; BGE 466,35; DOM 444,26; custo total US$ 14,7 bi).'
+- entidade: PJM
+  metrica: PJM_BRA_RTO_RCP
+  periodo: '2025-07-22'
+  valor: 329.17
+  classe_dado: A
+  in_sample: true
+  fonte: PJM Interconnection — 2026/2027 Base Residual Auction Report
+  fonte_url: https://www.pjm.com/-/media/DotCom/markets-ops/rpm/rpm-auction-info/2026-2027/2026-2027-bra-report.pdf
+  data_publicacao: '2025-07-22'
+  observacao: 'Leilão PJM BRA Delivery Year 2026/2027: Rest of RTO RCP = US$ 329,17/MW-dia UCAP (teto FERC; simulação sem cap = US$ 388,57; US$ 16,1 bi).'
+- entidade: PJM
+  metrica: PJM_BRA_RTO_RCP
+  periodo: '2025-12-17'
+  valor: 333.44
+  classe_dado: A
+  in_sample: true
+  fonte: PJM Interconnection — 2027/2028 Base Residual Auction Report
+  fonte_url: https://www.pjm.com/-/media/DotCom/markets-ops/rpm/rpm-auction-info/2027-2028/2027-2028-bra-report.pdf
+  data_publicacao: '2025-12-17'
+  observacao: 'Leilão PJM BRA Delivery Year 2027/2028: Rest of RTO RCP = US$ 333,44/MW-dia UCAP (teto FERC; déficit 6.516,6 MW UCAP; simulação sem cap = US$ 529,80).'
+- entidade: PJM
+  metrica: PJM_BRA_RTO_RCP
+  periodo: '2026-07-14'
+  valor: 325.0
+  classe_dado: A
+  in_sample: true
+  fonte: PJM Interconnection — 2028/2029 Base Residual Auction Official News Release
+  fonte_url: https://www.pjm.com/-/media/DotCom/about-pjm/newsroom/2026-releases/20260714-pjm-capacity-auction-procures-138318-mw-of-generation-resources.pdf
+  data_publicacao: '2026-07-14'
+  observacao: 'Leilão PJM BRA Delivery Year 2028/2029: Rest of RTO RCP = US$ 325,00/MW-dia UCAP (teto FERC; déficit 6.831 MW UCAP; Cleared 138.318 MW; US$ 16,4 bi).'
+p6_ifr_robotica:
+- entidade: IFR
+  metrica: P6.1
+  periodo: '2022'
+  valor: 552946
+  classe_dado: A
+  in_sample: true
+  fonte: IFR World Robotics 2024/2025 Industrial Robots (Executive Summary)
+  fonte_url: https://ifr.org/img/worldrobotics/Executive_Summary_WR_2025_Industrial_Robots.pdf
+  data_publicacao: '2024-09-24'
+  observacao: 'Instalações anuais globais de robôs industriais em 2022 (série revisada/finalizada IFR: 552.946 unidades; release inicial 2023-09-26: 553.052).'
+- entidade: IFR
+  metrica: P6.1
+  periodo: '2023'
+  valor: 541302
+  classe_dado: A
+  in_sample: true
+  fonte: IFR World Robotics 2024 Industrial Robots (Press Release & Executive Summary)
+  fonte_url: https://ifr.org/ifr-press-releases/news/record-of-4-million-robots-working-in-factories-worldwide
+  data_publicacao: '2024-09-24'
+  observacao: 'Instalações anuais globais de robôs industriais em 2023: 541.302 unidades (-2,1% YoY).'
+- entidade: IFR
+  metrica: P6.1
+  periodo: '2024'
+  valor: 542076
+  classe_dado: A
+  in_sample: true
+  fonte: IFR World Robotics 2025 Industrial Robots (Executive Summary)
+  fonte_url: https://ifr.org/img/worldrobotics/Executive_Summary_WR_2025_Industrial_Robots.pdf
+  data_publicacao: '2025-09-25'
+  observacao: 'Instalações anuais globais de robôs industriais em 2024: 542.076 unidades (+0,1% YoY; press release arredonda para 542.000).'
+- entidade: IFR
+  metrica: P6.1
+  periodo: '2025'
+  valor: 603307
+  classe_dado: A
+  in_sample: true
+  fonte: IFR World Robotics 2026 Industrial Robots (Executive Summary)
+  fonte_url: https://ifr.org/img/worldrobotics/Executive_Summary_WR_2026_-_Industrial_Robots.pdf
+  data_publicacao: '2026-09-24'
+  observacao: 'Instalações anuais globais de robôs industriais em 2025: 603.307 unidades (+11,3% YoY; estoque operacional > 5,07 milhões).'

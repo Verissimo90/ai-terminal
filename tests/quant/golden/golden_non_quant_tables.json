@@ -6,27 +6,27 @@
     },
     "cfg_ativos": {
       "n_rows": 40,
-      "sha256": "8eaf8e7dd1a7e7e82566ae80e5e1bbc8dbaf4cd51a03b7ddabde051bff21b7d5"
+      "sha256": "5edaabad49ac98bc8df1849913d77b7cc1a9a0763f9d17ee36024a14fd0b72bc"
     },
     "cfg_benchmarks": {
       "n_rows": 2,
-      "sha256": "4113e69a5a081a70369ee3fe03cf2d677a6c2af4f392ffc6c59510cd050c5ab3"
+      "sha256": "750e0b8b834222116bb61157d968ccc54a80e634888873f9243a4cc14d20befc"
     },
     "cfg_cestas": {
       "n_rows": 12,
-      "sha256": "4d0315c4ce0339cb1d68cf8a6f9c8b73128a14872c2e87320d14c0dcf905b2f6"
+      "sha256": "857326230214fc6156f6269093b2aaf98f176aa0217b8cd4475135c270673373"
     },
     "cfg_fx": {
       "n_rows": 2,
-      "sha256": "8a0e6d842fa101e9565bd484938ddac0d1baa27233fcda6b3a50cd0524a23aa8"
+      "sha256": "cdf66471f251e82896460a4d68ae6cfc67f8caad71bbcff3ceb10cd927036cad"
     },
     "cfg_limiares": {
       "n_rows": 36,
-      "sha256": "84932e169ebb20235cfbd4ae0d353f39112e81290c6bc06d905c6003ee48cc1b"
+      "sha256": "9c12f0a004c81229185b63b098f1d4f88615415b8ee11d889f1ac912fe418426"
     },
     "cfg_xbrl_tags": {
       "n_rows": 95,
-      "sha256": "08014b65c5702fd77f6a55a9cdec03c35e3ac056e29004b030e3817bb00f41ff"
+      "sha256": "06f39741c84a17f22e3b143da7e99cc4fab45bb12e362ffef9852acf2f97b219"
     },
     "falseabilidade_estado": {
       "n_rows": 10,
@@ -45,16 +45,16 @@
       "sha256": "cc3878542d305ec8b816c576bbd3e1c6c0adcd27dc00332fd56f129183d20ada"
     },
     "ingestao_runs": {
-      "n_rows": 24,
-      "sha256": "e313b4da4b634cf849f59ca0ad214547e135952a6cbbc71e1e05c14223ed60e6"
+      "n_rows": 28,
+      "sha256": "818887dc546a99866be86f932b4b38d5ab9796c24633e96405493a44d92afe1e"
     },
     "inputs_manuais": {
-      "n_rows": 111,
-      "sha256": "328f1dab48436558f3c46f3a2ad787714429f02223789adc94e940faca1fc495"
+      "n_rows": 299,
+      "sha256": "dad66ede02145365de2bb63e8627d9709a251e48f7aa6793013afd3fc6609564"
     },
     "kpi_valores": {
-      "n_rows": 3433,
-      "sha256": "6b3b32e5d7f6e18f1dc7d179da165c6ef76151d3c0e86c63e4501feb1f5aa02f"
+      "n_rows": 3508,
+      "sha256": "a36993f2ae8ce77a634186c67dc91d9e5a2f6109a248a8d89c9c366a3ec9b8d1"
     },
     "macro_series": {
       "n_rows": 83,
@@ -62,7 +62,7 @@
     },
     "pilares_semaforo": {
       "n_rows": 6,
-      "sha256": "b8109682edd007b710e4323a4df5d9abf4a223298049494465f1576d1987532e"
+      "sha256": "fadbad3b4ea6f7567afd56750367c6173ada1781a3e0788493e4cf82617f9cd3"
     },
     "precos_diarios": {
       "n_rows": 16534,
@@ -81,12 +81,12 @@
       "sha256": "074f9f2d6a03ed069f9216ceae15b73aad4c727a3b0d07605f65bb24620a38fa"
     },
     "sinais_compostos_estado": {
-      "n_rows": 13,
-      "sha256": "3d238bac3d67cc5676b956073b0557c93e452e1b379d8ac0a12c94baa72710cf"
+      "n_rows": 15,
+      "sha256": "2076613e055a89d4756939339fa1c73faf6e537980bb0017934fdfec9e5861ca"
     },
     "sqlite_sequence": {
       "n_rows": 12,
-      "sha256": "36b35a1bb07cdd373bbb9ca2d7998ad1ae11030f9db9950d3435afb3b2becef7"
+      "sha256": "c054863e1e78705f5d7eb2844b2dcede369cdaa562c80aedf002c21c22e9b760"
     },
     "vida_util_servidores": {
       "n_rows": 0,

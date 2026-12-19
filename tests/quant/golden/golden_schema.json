@@ -4,7 +4,7 @@
   "sqlite_sequence": [
     {
       "name": "cfg_xbrl_tags",
-      "seq": 1257
+      "seq": 1637
     },
     {
       "name": "falseabilidade_estado",
@@ -20,15 +20,15 @@
     },
     {
       "name": "ingestao_runs",
-      "seq": 24
+      "seq": 28
     },
     {
       "name": "inputs_manuais",
-      "seq": 444
+      "seq": 1042
     },
     {
       "name": "kpi_valores",
-      "seq": 3433
+      "seq": 3508
     },
     {
       "name": "macro_series",
@@ -36,7 +36,7 @@
     },
     {
       "name": "pilares_semaforo",
-      "seq": 9
+      "seq": 12
     },
     {
       "name": "precos_diarios",
@@ -48,10 +48,10 @@
     },
     {
       "name": "sinais_compostos_estado",
-      "seq": 13
+      "seq": 15
     }
   ],
-  "sqlite_sequence_sha256": "36b35a1bb07cdd373bbb9ca2d7998ad1ae11030f9db9950d3435afb3b2becef7",
+  "sqlite_sequence_sha256": "c054863e1e78705f5d7eb2844b2dcede369cdaa562c80aedf002c21c22e9b760",
   "tables": [
     "cestas_indice_diario",
     "cfg_ativos",

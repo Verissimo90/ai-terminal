@@ -6,10 +6,10 @@
   },
   "pilares_semaforo": {
     "n_rows": 6,
-    "sha256": "b8109682edd007b710e4323a4df5d9abf4a223298049494465f1576d1987532e"
+    "sha256": "fadbad3b4ea6f7567afd56750367c6173ada1781a3e0788493e4cf82617f9cd3"
   },
   "sinais_compostos_estado": {
-    "n_rows": 13,
-    "sha256": "3d238bac3d67cc5676b956073b0557c93e452e1b379d8ac0a12c94baa72710cf"
+    "n_rows": 15,
+    "sha256": "2076613e055a89d4756939339fa1c73faf6e537980bb0017934fdfec9e5861ca"
   }
 }

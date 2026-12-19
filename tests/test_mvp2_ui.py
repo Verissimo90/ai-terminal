@@ -579,7 +579,14 @@ def test_streamlit_apptest_smoke_all_5_tabs_under_3s(monkeypatch: pytest.MonkeyP
     md_tab1 = "\n".join(m.value for m in at.markdown)
     assert "IN-SAMPLE" in md_tab1
     assert "P1 —" in md_tab1 and "P6 —" in md_tab1
-    assert "Falta em manual_inputs.yaml" in md_tab1
+    # Na base real, quando todos os blocos de manual_inputs.yaml estão preenchidos,
+    # nenhum pilar fica INCOMPLETO; o badge "Falta em manual_inputs.yaml" segue validado
+    # no teste sintético acima.
+    if ":gray-badge[:material/help_outline: INCOMPLETO]" in md_tab1:
+        assert "Falta em manual_inputs.yaml" in md_tab1
+    else:
+        assert "VERDE" in md_tab1
+        assert "Todos os estrangeiros (TSM, ASML, ASX) incluídos." in md_tab1
     assert len(at.echarts_chart) >= 5  # DIO, PPI, P4.4, SHARE_JUSANTE, P3.2
 
     # Interage com o toggle DIO (dias) -> DIO YoY (%)
