@@ -1,4 +1,5 @@
-"""CLI da Camada Quantitativa (Bloco 4A): collect, coverage, factors, metrics, verify, status.
+"""CLI da Camada Quantitativa (Blocos 4A e 4B): collect, coverage, factors, metrics,
+preregister, regime, killswitch, ceiling, verify, status.
 
 Contratos (§2.1–§2.3 SPEC_QUANT.md):
 - ``stdout`` emite sempre um único JSON no envelope ``quant.cli.v1``.
@@ -18,6 +19,12 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
+from terminal.quant.ceiling.killswitch import (
+    attempt_rearm_killswitch,
+    evaluate_all_killswitches,
+    record_ks_trip_if_inactive,
+)
+from terminal.quant.ceiling.layer3 import build_layer3_decision_row
 from terminal.quant.contracts import (
     CALC_VERSION,
     DEFAULT_BACKFILL_START,
@@ -25,12 +32,14 @@ from terminal.quant.contracts import (
     MIN_ELIGIBLE_N,
     QUANT_TABLES,
     QUANT_VIEWS,
+    REGIME_CODES,
     REGIME_VERSION,
     SIGNAL_VERSION,
     ExitCode,
     QuantArgsError,
     QuantDbSchemaError,
     QuantError,
+    QuantPreregMismatchError,
     QuantRegressionError,
     build_cli_envelope,
     generate_run_id,
@@ -47,16 +56,23 @@ from terminal.quant.io.adapters_ro import (
     compute_table_hash,
     get_quant_status_snapshot,
     get_schema_inventory,
+    has_deploy_for_date,
+    load_active_ks_triggers,
     load_coverage_eligibility,
     load_descriptive_calendar,
     load_layer_a_calendar,
     load_layer_a_prices,
+    load_layer_b_snapshot,
     load_quant_raw_prices,
+    load_regime_row,
+    load_regime_rows_before,
     load_universe_config,
     open_ro_connection,
 )
 from terminal.quant.io.prices_yf import BatchDownloader, collect_5y_prices
 from terminal.quant.io.writer import QuantWriter
+from terminal.quant.regime.hysteresis import run_hysteresis_series, state_from_db_row
+from terminal.quant.regime.state import compute_daily_state_series
 from terminal.quant.stats.coverage import compute_descriptive_coverage
 from terminal.quant.stats.metrics import compute_layer1_metrics
 from terminal.quant.stats.ortho import (
@@ -68,6 +84,13 @@ from terminal.quant.stats.universe import (
     build_stitched_prices,
     compute_basket_returns,
     compute_simple_returns,
+)
+from terminal.quant.versioning import (
+    generate_prereg_document,
+    load_and_validate_prereg_file,
+    register_preregistration,
+    verify_preregistration_integrity,
+    write_prereg_file,
 )
 
 DEFAULT_GOLDEN_DIR = DEFAULT_LIVE_DB_PATH.parent.parent / "tests" / "quant" / "golden"
@@ -664,11 +687,572 @@ def _cmd_status(args: argparse.Namespace) -> dict[str, Any]:
         conn.close()
 
 
+def _trip_ks5_on_prereg_failure(
+    writer: QuantWriter,
+    *,
+    asof_date: str,
+    prereg_report: Any,
+    dry_run: bool,
+) -> dict[str, int]:
+    """Dispara ``KS5_PREREG`` em ``quant_killswitch_log`` se houver adulteração detectada."""
+    if prereg_report.expected_sha256 is None:
+        return {}
+    w, _ = record_ks_trip_if_inactive(
+        writer,
+        asof_date=asof_date,
+        trigger_code="KS5_PREREG",
+        regime_version=prereg_report.regime_version,
+        reason=prereg_report.reason or "PREREG_MISMATCH",
+        detail={
+            "regime_version": prereg_report.regime_version,
+            "expected_sha256": prereg_report.expected_sha256,
+            "computed_sha256": prereg_report.computed_sha256,
+        },
+        dry_run=dry_run,
+    )
+    return {"quant_killswitch_log": w} if w > 0 else {}
+
+
+def _cmd_preregister(args: argparse.Namespace, *, config_path: Path | None = None) -> dict[str, Any]:
+    file_arg = getattr(args, "file", None)
+    tag_arg = getattr(args, "tag", None)
+    if not file_arg:
+        raise QuantArgsError("Argumento obrigatório ausente: --file.")
+    if not tag_arg or not str(tag_arg).strip():
+        raise QuantArgsError("Argumento obrigatório ausente: --tag.")
+
+    prereg_path = Path(file_arg)
+    tag = str(tag_arg).strip()
+    generate = bool(getattr(args, "generate", False))
+    dry_run = bool(getattr(args, "dry_run", False))
+    supersedes = getattr(args, "supersedes", None)
+    notes = getattr(args, "notes", None)
+
+    with QuantWriter.open(args.db, verify_schema=True) as writer:
+        if generate:
+            frozen_asof = _validate_iso_date(args.asof, "--asof")
+            layer_a_cal = load_layer_a_calendar(writer.conn)
+            _validate_asof_spx_calendar(frozen_asof, layer_a_cal)
+
+            universe = load_universe_config(config_path)
+            bundle = _load_stitched_bundle(writer.conn, universe, frozen_asof)
+            stitched = bundle["stitched_prices"]
+            eligible_tickers = _resolve_eligible_tickers(
+                writer.conn, frozen_asof, stitched, universe.all_tickers, bundle["calendar"]
+            )
+            asset_rets = compute_simple_returns(stitched)
+            basket_bundle = compute_basket_returns(
+                stitched, universe.basket_members, eligible_tickers=eligible_tickers
+            )
+            state_df, ret63_df = compute_daily_state_series(
+                prices_df=stitched,
+                asset_returns_df=asset_rets,
+                basket_returns_df=basket_bundle.returns,
+                basket_members=universe.basket_members,
+                all_baskets=universe.all_baskets,
+                central_baskets=universe.central_baskets,
+                eligible_tickers=eligible_tickers,
+            )
+            prereg_doc = generate_prereg_document(
+                state_df=state_df,
+                ret63_df=ret63_df,
+                basket_returns_df=basket_bundle.returns,
+                asset_returns_df=asset_rets,
+                central_baskets=universe.central_baskets,
+                frozen_asof=frozen_asof,
+                regime_version=REGIME_VERSION,
+                signal_version=SIGNAL_VERSION,
+            )
+            if not dry_run:
+                write_prereg_file(prereg_path, prereg_doc)
+        else:
+            prereg_doc = load_and_validate_prereg_file(prereg_path)
+
+        reg_out = register_preregistration(
+            writer,
+            prereg_doc,
+            tag=tag,
+            supersedes_sha256=supersedes,
+            notes=notes,
+            dry_run=dry_run,
+        )
+
+    return {
+        "asof": reg_out["frozen_asof"],
+        "exit_code": int(ExitCode.OK),
+        "preregistration_sha256": reg_out["preregistration_sha256"],
+        "rows_written": reg_out["rows_written"],
+        "rows_skipped_idempotent": reg_out["rows_skipped_idempotent"],
+        "warnings": [],
+        "result": {
+            "file": str(prereg_path),
+            "generated": generate,
+            "tag": reg_out["tag"],
+            "regime_version": reg_out["regime_version"],
+            "signal_version": reg_out["signal_version"],
+            "frozen_asof": reg_out["frozen_asof"],
+            "preregistration_sha256": reg_out["preregistration_sha256"],
+            "supersedes": reg_out["supersedes"],
+            "n_regime_definitions": reg_out["n_regime_definitions"],
+            "n_param_frozen": reg_out["n_param_frozen"],
+        },
+    }
+
+
+def _cmd_regime(args: argparse.Namespace, *, config_path: Path | None = None) -> dict[str, Any]:
+    asof_date = _validate_iso_date(args.asof, "--asof")
+    backfill_from_raw = getattr(args, "backfill_from", None)
+    backfill_from = _validate_iso_date(backfill_from_raw, "--backfill-from") if backfill_from_raw else None
+    if backfill_from is not None and backfill_from > asof_date:
+        raise QuantArgsError(f"--backfill-from ({backfill_from}) não pode ser posterior a --asof ({asof_date}).")
+
+    scope_arg = str(getattr(args, "scope", None) or "validated").strip().lower()
+    if scope_arg not in ("validated", "descriptive", "both"):
+        raise QuantArgsError(f"--scope inválido: {scope_arg!r} (esperado validated|descriptive|both).")
+    scopes = ["DESCRIPTIVE", "VALIDATED"] if scope_arg == "both" else [scope_arg.upper()]
+    dry_run = bool(getattr(args, "dry_run", False))
+    universe = load_universe_config(config_path)
+
+    with QuantWriter.open(args.db, verify_schema=True) as writer:
+        layer_a_cal = load_layer_a_calendar(writer.conn)
+        _validate_asof_spx_calendar(asof_date, layer_a_cal)
+
+        prereg_report = verify_preregistration_integrity(writer.conn, regime_version=REGIME_VERSION)
+        if not prereg_report.ok:
+            ks_written = _trip_ks5_on_prereg_failure(
+                writer,
+                asof_date=asof_date,
+                prereg_report=prereg_report,
+                dry_run=dry_run,
+            )
+            return {
+                "asof": asof_date,
+                "exit_code": int(ExitCode.PREREG_MISMATCH),
+                "preregistration_sha256": prereg_report.expected_sha256,
+                "rows_written": ks_written,
+                "rows_skipped_idempotent": 0,
+                "warnings": [],
+                "errors": [
+                    {
+                        "code": "PREREG_MISMATCH",
+                        "detail": prereg_report.reason or "Integridade de pré-registro violada (KS5_PREREG).",
+                    }
+                ],
+                "result": {
+                    "ks5_tripped": prereg_report.expected_sha256 is not None,
+                    "expected_sha256": prereg_report.expected_sha256,
+                    "computed_sha256": prereg_report.computed_sha256,
+                },
+            }
+
+        bundle = _load_stitched_bundle(writer.conn, universe, asof_date)
+        stitched = bundle["stitched_prices"]
+        calendar = bundle["calendar"]
+        validated_start = bundle["validated_start"]
+        eligible_tickers = _resolve_eligible_tickers(
+            writer.conn, asof_date, stitched, universe.all_tickers, calendar
+        )
+        asset_rets = compute_simple_returns(stitched)
+        basket_bundle = compute_basket_returns(
+            stitched, universe.basket_members, eligible_tickers=eligible_tickers
+        )
+
+        # Determina datas alvo por escopo
+        target_dates_by_scope: dict[str, list[str]] = {}
+        union_dates: set[str] = set()
+        for sc in scopes:
+            if sc == "DESCRIPTIVE":
+                sc_cal = list(calendar)
+            else:
+                sc_cal = [d for d in calendar if validated_start is None or d >= validated_start]
+            if backfill_from is not None:
+                sc_targets = [d for d in sc_cal if backfill_from <= d <= asof_date]
+            else:
+                sc_targets = [asof_date] if asof_date in set(sc_cal) else []
+            target_dates_by_scope[sc] = sc_targets
+            union_dates.update(sc_targets)
+
+        ordered_union = [d for d in calendar if d in union_dates]
+        state_df_all, _ = compute_daily_state_series(
+            prices_df=stitched,
+            asset_returns_df=asset_rets,
+            basket_returns_df=basket_bundle.returns,
+            basket_members=universe.basket_members,
+            all_baskets=universe.all_baskets,
+            central_baskets=universe.central_baskets,
+            eligible_tickers=eligible_tickers,
+            target_dates=ordered_union,
+        )
+
+        all_rows: list[dict[str, Any]] = []
+        scope_summaries: dict[str, Any] = {}
+        codes: list[int] = [int(ExitCode.OK)]
+        warnings: list[dict[str, str]] = []
+        ts_utc = utc_now_iso()
+
+        for sc in scopes:
+            sc_targets = target_dates_by_scope[sc]
+            if not sc_targets:
+                scope_summaries[sc] = {"n_days": 0, "asof_row": None, "regime_counts": {}}
+                continue
+
+            prev_rows = load_regime_rows_before(
+                writer.conn,
+                asof_date=sc_targets[0],
+                regime_version=REGIME_VERSION,
+                history_scope=sc,
+                limit=1,
+            )
+            init_state = state_from_db_row(prev_rows[0] if prev_rows else None)
+
+            deploy_map: dict[str, bool] = {}
+            if sc == "VALIDATED":
+                for d in sc_targets:
+                    deploy_map[d] = has_deploy_for_date(
+                        writer.conn,
+                        regime_version=REGIME_VERSION,
+                        asof_date=d,
+                    )
+
+            sc_state_df = state_df_all.loc[sc_targets]
+            sc_rows = run_hysteresis_series(
+                state_df=sc_state_df,
+                params=prereg_report.params,
+                history_scope=sc,
+                preregistration_sha256=str(prereg_report.expected_sha256),
+                initial_state=init_state,
+                regime_version=REGIME_VERSION,
+                signal_version=prereg_report.signal_version or SIGNAL_VERSION,
+                reliability_status="PRE_VALIDACAO",
+                deploy_dates_check=deploy_map,
+                computed_at_utc=ts_utc,
+            )
+            all_rows.extend(sc_rows)
+
+            last_row = sc_rows[-1]
+            if last_row["regime_status"] in ("INCOMPLETO", "SEM_DADOS"):
+                codes.append(int(ExitCode.INCOMPLETO))
+                warnings.append(
+                    {
+                        "code": "REGIME_INCOMPLETE",
+                        "detail": f"Regime em {sc} ({asof_date}) com status={last_row['regime_status']}.",
+                    }
+                )
+
+            freq: dict[str, int] = {rc: 0 for rc in REGIME_CODES}
+            sem_dados_n = 0
+            incompleto_n = 0
+            for r in sc_rows:
+                if r["regime"] in freq:
+                    freq[r["regime"]] += 1
+                if r["regime_status"] == "SEM_DADOS":
+                    sem_dados_n += 1
+                elif r["regime_status"] == "INCOMPLETO":
+                    incompleto_n += 1
+
+            scope_summaries[sc] = {
+                "n_days": len(sc_rows),
+                "first_date": sc_rows[0]["asof_date"],
+                "last_date": last_row["asof_date"],
+                "regime": last_row["regime"],
+                "candidate_regime": last_row["candidate_regime"],
+                "regime_status": last_row["regime_status"],
+                "pending_candidate": last_row["pending_candidate"],
+                "pending_count": last_row["pending_count"],
+                "regime_since": last_row["regime_since"],
+                "positive_confirmation": last_row["positive_confirmation"],
+                "reliability_status": last_row["reliability_status"],
+                "in_sample": last_row["in_sample"],
+                "state": json.loads(last_row["state_json"]),
+                "regime_counts": freq,
+                "n_sem_dados": sem_dados_n,
+                "n_incompleto": incompleto_n,
+            }
+
+        written, skipped = writer.insert_rows_idempotent(
+            "quant_regime_daily",
+            all_rows,
+            pk_cols=["asof_date", "regime_version", "history_scope"],
+            dry_run=dry_run,
+            check_sha256=True,
+        )
+
+    rows_written = {"quant_regime_daily": written} if written > 0 else {}
+    primary = scopes[-1]
+    res_body: dict[str, Any] = (
+        scope_summaries[primary] if len(scopes) == 1 else {"scopes": scope_summaries}
+    )
+    return {
+        "asof": asof_date,
+        "exit_code": resolve_exit_code(codes),
+        "preregistration_sha256": prereg_report.expected_sha256,
+        "rows_written": rows_written,
+        "rows_skipped_idempotent": skipped,
+        "warnings": warnings,
+        "result": res_body,
+    }
+
+
+def _cmd_killswitch(args: argparse.Namespace, *, config_path: Path | None = None) -> dict[str, Any]:
+    asof_date = _validate_iso_date(args.asof, "--asof")
+    rearm_trigger = getattr(args, "rearm", None)
+    rearm_reason = getattr(args, "reason", None)
+    golden_dir = getattr(args, "golden_dir", None)
+    anchor_date = getattr(args, "anchor", None) or "2026-12-19"
+    dry_run = bool(getattr(args, "dry_run", False))
+    universe = load_universe_config(config_path)
+
+    with QuantWriter.open(args.db, verify_schema=True) as writer:
+        layer_a_cal = load_layer_a_calendar(writer.conn)
+        _validate_asof_spx_calendar(asof_date, layer_a_cal)
+
+        bundle = _load_stitched_bundle(writer.conn, universe, asof_date)
+        stitched = bundle["stitched_prices"]
+        calendar = bundle["calendar"]
+        eligible_tickers = _resolve_eligible_tickers(
+            writer.conn, asof_date, stitched, universe.all_tickers, calendar
+        )
+        asset_rets = compute_simple_returns(stitched)
+        basket_bundle = compute_basket_returns(
+            stitched, universe.basket_members, eligible_tickers=eligible_tickers
+        )
+
+        # Calcula state_df apenas nos últimos 15 pregões para fallback de KS3 / rearm
+        tail_dates = calendar[-15:] if len(calendar) >= 15 else list(calendar)
+        state_df, _ = compute_daily_state_series(
+            prices_df=stitched,
+            asset_returns_df=asset_rets,
+            basket_returns_df=basket_bundle.returns,
+            basket_members=universe.basket_members,
+            all_baskets=universe.all_baskets,
+            central_baskets=universe.central_baskets,
+            eligible_tickers=eligible_tickers,
+            target_dates=tail_dates,
+        )
+
+        prereg_report = verify_preregistration_integrity(writer.conn, regime_version=REGIME_VERSION)
+
+        if rearm_trigger is not None:
+            rearm_out = attempt_rearm_killswitch(
+                writer,
+                asof_date=asof_date,
+                trigger_code=str(rearm_trigger),
+                reason=rearm_reason,
+                calendar=calendar,
+                prices_df=stitched,
+                basket_returns_df=basket_bundle.returns,
+                universe=universe,
+                eligible_tickers=eligible_tickers,
+                regime_version=REGIME_VERSION,
+                state_df=state_df,
+                golden_dir=golden_dir,
+                anchor_date=anchor_date,
+                dry_run=dry_run,
+            )
+            if not rearm_out["rearm_accepted"]:
+                return {
+                    "asof": asof_date,
+                    "exit_code": int(ExitCode.KILLSWITCH),
+                    "preregistration_sha256": prereg_report.expected_sha256,
+                    "rows_written": {},
+                    "rows_skipped_idempotent": 0,
+                    "warnings": [],
+                    "errors": [
+                        {"code": rearm_out["error_code"], "detail": rearm_out["detail"]}
+                    ],
+                    "result": rearm_out,
+                }
+            still_active = len(rearm_out["active_triggers"]) > 0
+            return {
+                "asof": asof_date,
+                "exit_code": int(ExitCode.KILLSWITCH) if still_active else int(ExitCode.OK),
+                "preregistration_sha256": prereg_report.expected_sha256,
+                "rows_written": rearm_out["rows_written"],
+                "rows_skipped_idempotent": rearm_out["rows_skipped_idempotent"],
+                "warnings": [],
+                "result": rearm_out,
+            }
+
+        eval_out = evaluate_all_killswitches(
+            writer,
+            asof_date=asof_date,
+            calendar=calendar,
+            prices_df=stitched,
+            basket_returns_df=basket_bundle.returns,
+            universe=universe,
+            eligible_tickers=eligible_tickers,
+            regime_version=REGIME_VERSION,
+            state_df=state_df,
+            golden_dir=golden_dir,
+            anchor_date=anchor_date,
+            dry_run=dry_run,
+        )
+
+    codes: list[int] = [int(ExitCode.OK)]
+    errors: list[dict[str, str]] = []
+    if not eval_out["prereg_ok"]:
+        codes.append(int(ExitCode.PREREG_MISMATCH))
+        errors.append(
+            {
+                "code": "PREREG_MISMATCH",
+                "detail": eval_out["evaluations"]["KS5_PREREG"]["reason"],
+            }
+        )
+    if eval_out["ks_active"]:
+        codes.append(int(ExitCode.KILLSWITCH))
+
+    return {
+        "asof": asof_date,
+        "exit_code": resolve_exit_code(codes),
+        "preregistration_sha256": eval_out["preregistration_sha256"],
+        "rows_written": eval_out["rows_written"],
+        "rows_skipped_idempotent": eval_out["rows_skipped_idempotent"],
+        "warnings": [],
+        "errors": errors,
+        "result": eval_out,
+    }
+
+
+def _cmd_ceiling(args: argparse.Namespace) -> dict[str, Any]:
+    asof_date = _validate_iso_date(args.asof, "--asof")
+    dry_run = bool(getattr(args, "dry_run", False))
+
+    with QuantWriter.open(args.db, verify_schema=True) as writer:
+        layer_a_cal = load_layer_a_calendar(writer.conn)
+        _validate_asof_spx_calendar(asof_date, layer_a_cal)
+
+        prereg_report = verify_preregistration_integrity(writer.conn, regime_version=REGIME_VERSION)
+        if not prereg_report.ok:
+            ks_written = _trip_ks5_on_prereg_failure(
+                writer,
+                asof_date=asof_date,
+                prereg_report=prereg_report,
+                dry_run=dry_run,
+            )
+            return {
+                "asof": asof_date,
+                "exit_code": int(ExitCode.PREREG_MISMATCH),
+                "preregistration_sha256": prereg_report.expected_sha256,
+                "rows_written": ks_written,
+                "rows_skipped_idempotent": 0,
+                "warnings": [],
+                "errors": [
+                    {
+                        "code": "PREREG_MISMATCH",
+                        "detail": prereg_report.reason or "Integridade de pré-registro violada (KS5_PREREG).",
+                    }
+                ],
+                "result": {
+                    "ks5_tripped": prereg_report.expected_sha256 is not None,
+                    "expected_sha256": prereg_report.expected_sha256,
+                    "computed_sha256": prereg_report.computed_sha256,
+                },
+            }
+
+        regime_row = load_regime_row(
+            writer.conn,
+            asof_date=asof_date,
+            regime_version=REGIME_VERSION,
+            history_scope="VALIDATED",
+        )
+        if regime_row is None:
+            regime_row = load_regime_row(
+                writer.conn,
+                asof_date=asof_date,
+                regime_version=REGIME_VERSION,
+                history_scope="DESCRIPTIVE",
+            )
+
+        layer_b = load_layer_b_snapshot(writer.conn, asof_date)
+        active_ks = load_active_ks_triggers(writer.conn)
+        has_dep = has_deploy_for_date(
+            writer.conn,
+            regime_version=REGIME_VERSION,
+            asof_date=asof_date,
+        )
+
+        decision_row = build_layer3_decision_row(
+            asof_date=asof_date,
+            regime_row=regime_row,
+            layer_b=layer_b,
+            active_ks_triggers=active_ks,
+            preregistration_sha256=str(prereg_report.expected_sha256),
+            has_deploy=has_dep,
+            regime_version=REGIME_VERSION,
+            signal_version=prereg_report.signal_version or SIGNAL_VERSION,
+        )
+
+        written, skipped = writer.insert_rows_idempotent(
+            "quant_decision_daily",
+            [decision_row],
+            pk_cols=["asof_date", "regime_version"],
+            dry_run=dry_run,
+            check_sha256=True,
+        )
+
+    codes: list[int] = [int(ExitCode.OK)]
+    warnings: list[dict[str, str]] = []
+    if decision_row["ks_active"] == 1:
+        codes.append(int(ExitCode.KILLSWITCH))
+    if decision_row["ceiling_data"] != "PLENA":
+        codes.append(int(ExitCode.INCOMPLETO))
+        warnings.append(
+            {
+                "code": "CEILING_DATA_INCOMPLETE",
+                "detail": f"ceiling_data={decision_row['ceiling_data']} em {asof_date}.",
+            }
+        )
+    if decision_row["b_data_ref"] is None:
+        warnings.append(
+            {
+                "code": "LAYER_B_SNAPSHOT_MISSING",
+                "detail": f"Nenhum snapshot da Camada B com data_ref <= {asof_date} (regra B2 -> SUSPENSA).",
+            }
+        )
+    elif decision_row["b_stale"] == 1:
+        warnings.append(
+            {
+                "code": "LAYER_B_SNAPSHOT_STALE",
+                "detail": f"Snapshot da Camada B ({decision_row['b_data_ref']}) obsoleto em {asof_date}.",
+            }
+        )
+
+    rows_written = {"quant_decision_daily": written} if written > 0 else {}
+    return {
+        "asof": asof_date,
+        "exit_code": resolve_exit_code(codes),
+        "preregistration_sha256": prereg_report.expected_sha256,
+        "rows_written": rows_written,
+        "rows_skipped_idempotent": skipped,
+        "warnings": warnings,
+        "result": {
+            "asof_date": decision_row["asof_date"],
+            "regime_version": decision_row["regime_version"],
+            "mode": decision_row["mode"],
+            "ceiling_final": decision_row["ceiling_final"],
+            "ceiling_regime": decision_row["ceiling_regime"],
+            "ceiling_b": decision_row["ceiling_b"],
+            "ceiling_data": decision_row["ceiling_data"],
+            "ceiling_killswitch": decision_row["ceiling_killswitch"],
+            "ks_active": decision_row["ks_active"],
+            "tese_geral": decision_row["tese_geral"],
+            "n_pilares_sem_cob": decision_row["n_pilares_sem_cob"],
+            "n_regras_sem_cob": decision_row["n_regras_sem_cob"],
+            "b_data_ref": decision_row["b_data_ref"],
+            "b_stale": decision_row["b_stale"],
+            "justification": json.loads(decision_row["justification_json"]),
+            "invalidation_condition": decision_row["invalidation_condition"],
+            "costs_modeled": decision_row["costs_modeled"],
+            "in_sample": decision_row["in_sample"],
+        },
+    }
+
+
 def register_quant_subparsers(parent_subparsers: Any) -> None:
-    """Registra o comando ``quant`` e os subcomandos do Bloco 4A no parser principal."""
+    """Registra o comando ``quant`` e os subcomandos dos Blocos 4A e 4B no parser principal."""
     p_quant = parent_subparsers.add_parser(
         "quant",
-        help="Camada Quantitativa (Bloco 4A: collect, coverage, factors, metrics, verify, status).",
+        help="Camada Quantitativa (Blocos 4A/4B: collect, coverage, factors, metrics, preregister, regime, killswitch, ceiling, verify, status).",
     )
     q_sub = p_quant.add_subparsers(dest="quant_command", required=True)
 
@@ -708,6 +1292,56 @@ def register_quant_subparsers(parent_subparsers: Any) -> None:
         help="Escopo das métricas: validated|descriptive|both.",
     )
 
+    p_pre = q_sub.add_parser(
+        "preregister",
+        help="Gera (opcional com --generate --asof) e registra pré-registro canônico (SHA256 + limiares congelados).",
+    )
+    _add_common(p_pre)
+    p_pre.add_argument("--file", type=Path, required=True, help="Caminho do arquivo JSON de pré-registro (ex.: config/prereg_v1.json).")
+    p_pre.add_argument("--tag", type=str, required=True, help="Tag imutável do pré-registro (ex.: prereg-v1).")
+    p_pre.add_argument(
+        "--generate",
+        action="store_true",
+        help="Gera o arquivo --file deterministicamente a partir do histórico DESCRIPTIVE até --asof antes de registrar.",
+    )
+    p_pre.add_argument("--supersedes", type=str, default=None, help="SHA256 da versão anterior (se aplicável).")
+    p_pre.add_argument("--notes", type=str, default=None, help="Observações adicionais do registro.")
+
+    p_reg = q_sub.add_parser(
+        "regime",
+        help="Classifica regime diário e executa histerese (2,5,5) em quant_regime_daily.",
+    )
+    _add_common(p_reg)
+    p_reg.add_argument(
+        "--backfill-from",
+        dest="backfill_from",
+        type=str,
+        default=None,
+        help="Data inicial (YYYY-MM-DD) para retro-cálculo sequencial até --asof.",
+    )
+    p_reg.add_argument(
+        "--scope",
+        type=str,
+        default="validated",
+        help="Escopo do histórico de regimes: descriptive|validated|both.",
+    )
+
+    p_ks = q_sub.add_parser(
+        "killswitch",
+        help="Avalia gatilhos KS1–KS6 em --asof ou executa rearme manual (--rearm --reason).",
+    )
+    _add_common(p_ks)
+    p_ks.add_argument("--rearm", type=str, default=None, help="Gatilho KS a rearmar manualmente (ex.: KS1_INGESTAO).")
+    p_ks.add_argument("--reason", type=str, default=None, help="Justificativa obrigatória para --rearm.")
+    p_ks.add_argument("--golden-dir", type=Path, default=None, help="Diretório opcional de golden files para checagem KS2.")
+    p_ks.add_argument("--anchor", type=str, default="2026-12-19", help="Data âncora da Camada B (YYYY-MM-DD).")
+
+    p_ceil = q_sub.add_parser(
+        "ceiling",
+        help="Calcula teto operacional qualitativo (Camada 3) e grava quant_decision_daily.",
+    )
+    _add_common(p_ceil)
+
     p_ver = q_sub.add_parser("verify", help="Valida guardas de regressão (a),(b),(c),(e),(f) contra golden files.")
     _add_common(p_ver)
     p_ver.add_argument("--anchor", type=str, default="2026-12-19", help="Data âncora da Camada B (YYYY-MM-DD).")
@@ -730,7 +1364,16 @@ def run_quant_command(
     cmd = str(getattr(args, "quant_command", "unknown"))
     run_id = getattr(args, "run_id", None) or generate_run_id()
     asof_hint = getattr(args, "asof", None) or getattr(args, "end", None) or getattr(args, "anchor", None)
-    is_write_cmd = cmd in ("collect", "coverage", "factors", "metrics")
+    is_write_cmd = cmd in (
+        "collect",
+        "coverage",
+        "factors",
+        "metrics",
+        "preregister",
+        "regime",
+        "killswitch",
+        "ceiling",
+    )
     dry_run = bool(getattr(args, "dry_run", False))
 
     exit_code = int(ExitCode.OK)
@@ -740,6 +1383,7 @@ def run_quant_command(
     errors: list[dict[str, Any]] = []
     result: Any = {}
     resolved_asof: str | None = asof_hint
+    prereg_sha: str | None = None
 
     try:
         if cmd == "collect":
@@ -750,12 +1394,20 @@ def run_quant_command(
             out = _cmd_factors(args, config_path=config_path)
         elif cmd == "metrics":
             out = _cmd_metrics(args, config_path=config_path)
+        elif cmd == "preregister":
+            out = _cmd_preregister(args, config_path=config_path)
+        elif cmd == "regime":
+            out = _cmd_regime(args, config_path=config_path)
+        elif cmd == "killswitch":
+            out = _cmd_killswitch(args, config_path=config_path)
+        elif cmd == "ceiling":
+            out = _cmd_ceiling(args)
         elif cmd == "verify":
             out = _cmd_verify(args)
         elif cmd == "status":
             out = _cmd_status(args)
         else:
-            raise QuantArgsError(f"Subcomando quant desconhecido no Bloco 4A: {cmd!r}")
+            raise QuantArgsError(f"Subcomando quant desconhecido nos Blocos 4A/4B: {cmd!r}")
 
         resolved_asof = out.get("asof", resolved_asof)
         exit_code = int(out["exit_code"])
@@ -764,6 +1416,7 @@ def run_quant_command(
         warnings = list(out.get("warnings") or [])
         errors = list(out.get("errors") or [])
         result = out.get("result") or {}
+        prereg_sha = out.get("preregistration_sha256")
 
     except QuantError as exc:
         exit_code = int(exc.exit_code)
@@ -804,7 +1457,7 @@ def run_quant_command(
         errors=errors,
         result=result,
         elapsed_ms=elapsed_ms,
-        preregistration_sha256=None,
+        preregistration_sha256=prereg_sha,
     )
     return exit_code, envelope
 

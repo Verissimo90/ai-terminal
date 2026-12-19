@@ -1,0 +1,389 @@
+{
+  "preregistration_sha256": "556f97dbcd881ffbeb48b1319209edbfd563df20912f7e10c5dd40aaa1cd554b",
+  "spec": {
+    "constants": {
+      "B_STALE_DAYS": 7,
+      "CI_METHOD": "WILSON_95",
+      "C_MIN_ASSETS_CAP": 2,
+      "C_MIN_ASSET_RATIO": 0.6,
+      "C_MIN_BASKETS": 9,
+      "C_MIN_CENTRAL": 4,
+      "C_MIN_WINDOW_COV": 0.9,
+      "KS_REARM_CLEAN_DAYS": 10,
+      "LATE_COMPUTE_MAX_DAYS": 5,
+      "MIN_ELIGIBLE_N": 252,
+      "WILSON_Z_95": 1.959964
+    },
+    "event_definitions": {
+      "E1_ESTRESSE": {
+        "base_rate_param": "BASE.E1",
+        "confirm": "FWD_VOL21 >= FWDVOL21_CEW.q75",
+        "horizon_h": 21,
+        "invalidate": "FWD_VOL21 <= FWDVOL21_CEW.q50",
+        "is_alarm": true
+      },
+      "E2_DETERIORACAO": {
+        "base_rate_param": "BASE.E2",
+        "confirm": "FWD_MDD21 <= FWDMDD21_CEW.q25",
+        "horizon_h": 21,
+        "invalidate": "FWD_MDD21 >= FWDMDD21_CEW.q50",
+        "is_alarm": true
+      },
+      "E3_ROTACAO": {
+        "base_rate_param": "BASE.E3",
+        "confirm": "SPEARMAN_RET63_T_T63 <= 0.50",
+        "horizon_h": 63,
+        "invalidate": "SPEARMAN_RET63_T_T63 > 0.50",
+        "is_alarm": false,
+        "min_baskets": 8
+      },
+      "E4_CONCENTRACAO": {
+        "base_rate_param": "BASE.E4",
+        "confirm": "FWD_MDD21_CEW - FWD_MDD21_RSP < 0.0",
+        "horizon_h": 21,
+        "invalidate": "FWD_MDD21_CEW - FWD_MDD21_RSP >= 0.0",
+        "is_alarm": false
+      },
+      "E5_EXPANSAO": {
+        "base_rate_param": "BASE.E5",
+        "confirm": "FWD_MDD21 >= FWDMDD21_CEW.q50",
+        "horizon_h": 21,
+        "invalidate": "FWD_MDD21 <= FWDMDD21_CEW.q25",
+        "is_alarm": false,
+        "requires_positive_confirmation": true
+      }
+    },
+    "factor_spec": {
+      "factor_order": [
+        "F1",
+        "F2",
+        "F3",
+        "F4"
+      ],
+      "offdiag_tolerance": 1e-08,
+      "vif_tolerance": 1e-06,
+      "windows": {
+        "DESCRIPTIVE": 252,
+        "VALIDATED": 126
+      }
+    },
+    "frozen_asof": "2026-12-18",
+    "killswitch_spec": {
+      "ks1_missing_asset_ratio": 0.2,
+      "ks3_drift_consecutive_days": 2,
+      "ks4_false_alarm_window": 3,
+      "ks4_rearm_requires_new_version_or_promote": true,
+      "ks6_invalid_central_consecutive_days": 5,
+      "rearm_clean_days": 10,
+      "triggers": [
+        "KS1_INGESTAO",
+        "KS2_PIT",
+        "KS3_DRIFT",
+        "KS4_FALSOS_ALARMES",
+        "KS5_PREREG",
+        "KS6_COBERTURA"
+      ]
+    },
+    "layer3_matrix": {
+      "b_rules_order": [
+        "B1",
+        "B2",
+        "B3",
+        "B4",
+        "B5"
+      ],
+      "b_stale_days": 7,
+      "ceiling_levels_order": [
+        "SUSPENSA",
+        "DEFENSIVA",
+        "REDUZIDA",
+        "PLENA"
+      ],
+      "costs_modeled": 0,
+      "signals_mvp2_informative_only": true,
+      "tese_geral_domain": [
+        "ATRASOU",
+        "DE_PE",
+        "FALHOU",
+        "INCOMPLETO"
+      ]
+    },
+    "quant_param_frozen": [
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": null,
+        "param_key": "BASE.E1",
+        "param_value": 0.25,
+        "source_scope": "CONSTANT"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": null,
+        "param_key": "BASE.E2",
+        "param_value": 0.25,
+        "source_scope": "CONSTANT"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": 1148,
+        "param_key": "BASE.E3",
+        "param_value": 0.84756097561,
+        "source_scope": "DESCRIPTIVE"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": 1247,
+        "param_key": "BASE.E4",
+        "param_value": 0.697674418605,
+        "source_scope": "DESCRIPTIVE"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": null,
+        "param_key": "BASE.E5",
+        "param_value": 0.5,
+        "source_scope": "CONSTANT"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": 1089,
+        "param_key": "BR200_C.q30",
+        "param_value": 0.625,
+        "source_scope": "DESCRIPTIVE"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": 1212,
+        "param_key": "BR63_C.q30",
+        "param_value": 0.375,
+        "source_scope": "DESCRIPTIVE"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": 1212,
+        "param_key": "BR63_C.q50",
+        "param_value": 0.625,
+        "source_scope": "DESCRIPTIVE"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": null,
+        "param_key": "B_STALE_DAYS",
+        "param_value": 7.0,
+        "source_scope": "CONSTANT"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": 1211,
+        "param_key": "CORR_C.max",
+        "param_value": 0.868754816829,
+        "source_scope": "DESCRIPTIVE"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": 1211,
+        "param_key": "CORR_C.q50",
+        "param_value": 0.505950833159,
+        "source_scope": "DESCRIPTIVE"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": 1211,
+        "param_key": "CORR_C.q80",
+        "param_value": 0.687258769146,
+        "source_scope": "DESCRIPTIVE"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": null,
+        "param_key": "C_MIN_ASSETS_CAP",
+        "param_value": 2.0,
+        "source_scope": "CONSTANT"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": null,
+        "param_key": "C_MIN_ASSET_RATIO",
+        "param_value": 0.6,
+        "source_scope": "CONSTANT"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": null,
+        "param_key": "C_MIN_BASKETS",
+        "param_value": 9.0,
+        "source_scope": "CONSTANT"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": null,
+        "param_key": "C_MIN_CENTRAL",
+        "param_value": 4.0,
+        "source_scope": "CONSTANT"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": null,
+        "param_key": "C_MIN_WINDOW_COV",
+        "param_value": 0.9,
+        "source_scope": "CONSTANT"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": 1154,
+        "param_key": "DEPTH_C.q50",
+        "param_value": 0.088804944392,
+        "source_scope": "DESCRIPTIVE"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": 1154,
+        "param_key": "DEPTH_C.q80",
+        "param_value": 0.205776870729,
+        "source_scope": "DESCRIPTIVE"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": 1211,
+        "param_key": "DISP63.max",
+        "param_value": 0.473191974635,
+        "source_scope": "DESCRIPTIVE"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": 1211,
+        "param_key": "DISP63.q80",
+        "param_value": 0.216530627267,
+        "source_scope": "DESCRIPTIVE"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": 1247,
+        "param_key": "FWDMDD21_CEW.q25",
+        "param_value": -0.082925319533,
+        "source_scope": "DESCRIPTIVE"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": 1247,
+        "param_key": "FWDMDD21_CEW.q50",
+        "param_value": -0.037729959664,
+        "source_scope": "DESCRIPTIVE"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": 1247,
+        "param_key": "FWDVOL21_CEW.q50",
+        "param_value": 0.300436024549,
+        "source_scope": "DESCRIPTIVE"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": 1247,
+        "param_key": "FWDVOL21_CEW.q75",
+        "param_value": 0.372939084556,
+        "source_scope": "DESCRIPTIVE"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": null,
+        "param_key": "KS_REARM_CLEAN_DAYS",
+        "param_value": 10.0,
+        "source_scope": "CONSTANT"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": null,
+        "param_key": "LATE_COMPUTE_MAX_DAYS",
+        "param_value": 5.0,
+        "source_scope": "CONSTANT"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": null,
+        "param_key": "MIN_ELIGIBLE_N",
+        "param_value": 252.0,
+        "source_scope": "CONSTANT"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": 1211,
+        "param_key": "SPREAD63.q80",
+        "param_value": 0.074761622948,
+        "source_scope": "DESCRIPTIVE"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": 1249,
+        "param_key": "VOL_C.max",
+        "param_value": 0.829797934119,
+        "source_scope": "DESCRIPTIVE"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": 1249,
+        "param_key": "VOL_C.q70",
+        "param_value": 0.446642951001,
+        "source_scope": "DESCRIPTIVE"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": 1249,
+        "param_key": "VOL_C.q90",
+        "param_value": 0.555710768319,
+        "source_scope": "DESCRIPTIVE"
+      },
+      {
+        "frozen_asof": "2026-12-18",
+        "n_obs": null,
+        "param_key": "WILSON_Z_95",
+        "param_value": 1.959964,
+        "source_scope": "CONSTANT"
+      }
+    ],
+    "regime_definitions": [
+      {
+        "base_ceiling": "DEFENSIVA",
+        "condition_json": "{\"all\":[{\"op\":\">=\",\"param\":\"VOL_C.q90\",\"var\":\"VOL_C\"},{\"op\":\">=\",\"param\":\"CORR_C.q80\",\"var\":\"CORR_C\"},{\"op\":\"<=\",\"param\":\"BR63_C.q30\",\"var\":\"BR63_C\"}]}",
+        "entry_min_days": 2,
+        "exit_min_days": 5,
+        "priority_rank": 1,
+        "regime_code": "ESTRESSE"
+      },
+      {
+        "base_ceiling": "DEFENSIVA",
+        "condition_json": "{\"all\":[{\"op\":\">=\",\"param\":\"DEPTH_C.q80\",\"var\":\"DEPTH_C\"},{\"op\":\"<=\",\"param\":\"BR200_C.q30\",\"var\":\"BR200_C\"},{\"op\":\"<\",\"value\":0.0,\"var\":\"IRSPX_C\"}]}",
+        "entry_min_days": 5,
+        "exit_min_days": 5,
+        "priority_rank": 2,
+        "regime_code": "DETERIORACAO"
+      },
+      {
+        "base_ceiling": "REDUZIDA",
+        "condition_json": "{\"all\":[{\"op\":\">=\",\"param\":\"DISP63.q80\",\"var\":\"DISP63\"},{\"op\":\"<=\",\"param\":\"CORR_C.q50\",\"var\":\"CORR_C\"}]}",
+        "entry_min_days": 5,
+        "exit_min_days": 5,
+        "priority_rank": 3,
+        "regime_code": "ROTACAO_DISPERSAO"
+      },
+      {
+        "base_ceiling": "REDUZIDA",
+        "condition_json": "{\"all\":[{\"op\":\">=\",\"param\":\"SPREAD63.q80\",\"var\":\"SPREAD63\"},{\"op\":\"<=\",\"param\":\"BR63_C.q50\",\"var\":\"BR63_C\"}]}",
+        "entry_min_days": 5,
+        "exit_min_days": 5,
+        "priority_rank": 4,
+        "regime_code": "CONCENTRACAO"
+      },
+      {
+        "base_ceiling": "PLENA",
+        "condition_json": "{\"complement_of\":[\"ESTRESSE\",\"DETERIORACAO\",\"ROTACAO_DISPERSAO\",\"CONCENTRACAO\"],\"positive_confirmation\":{\"all\":[{\"op\":\">=\",\"param\":\"BR63_C.q50\",\"var\":\"BR63_C\"},{\"op\":\"<=\",\"param\":\"VOL_C.q70\",\"var\":\"VOL_C\"},{\"op\":\"<=\",\"param\":\"DEPTH_C.q50\",\"var\":\"DEPTH_C\"}]}}",
+        "entry_min_days": 5,
+        "exit_min_days": 5,
+        "priority_rank": 5,
+        "regime_code": "EXPANSAO"
+      }
+    ],
+    "regime_version": "regime-v1",
+    "signal_version": "sig-v1"
+  }
+}

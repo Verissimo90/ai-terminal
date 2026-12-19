@@ -117,3 +117,71 @@ def test_forbidden_network_imports_in_ui() -> None:
                 if mod == forb or mod.startswith(f"{forb}."):
                     violations.append(f"{py_file.relative_to(PROJECT_ROOT)} imports {mod}")
     assert not violations, f"Imports de rede proibidos na UI: {violations}"
+
+
+FORBIDDEN_CEILING_SYMBOLS = (
+    "backtest",
+    "pnl",
+    "profit_and_loss",
+    "sharpe",
+    "sortino",
+    "calmar",
+    "optimize",
+    "optimizer",
+    "portfolio",
+    "sizing",
+    "position_size",
+    "slippage",
+    "execution_cost",
+    "weights",
+    "rebalance",
+    "leverage",
+    "order_size",
+    "trade_size",
+)
+
+
+@getattr(pytest.mark, "4B")
+def test_no_backtest_pnl_or_optimization_symbols_in_ceiling() -> None:
+    """AC-4B-7 & R14: nenhum símbolo ou import de backtest/PnL/otimização em src/terminal/quant/ceiling/."""
+    ceiling_dir = PROJECT_ROOT / "src" / "terminal" / "quant" / "ceiling"
+    assert ceiling_dir.exists(), "Diretório src/terminal/quant/ceiling/ não encontrado"
+
+    py_files = list(ceiling_dir.rglob("*.py"))
+    assert py_files, "Nenhum arquivo .py encontrado em ceiling/"
+
+    violations: list[str] = []
+    for py_file in py_files:
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        symbols: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    symbols.add(alias.name)
+                    if alias.asname:
+                        symbols.add(alias.asname)
+            elif isinstance(node, ast.ImportFrom):
+                if node.module:
+                    symbols.add(node.module)
+                for alias in node.names:
+                    symbols.add(alias.name)
+                    if alias.asname:
+                        symbols.add(alias.asname)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                symbols.add(node.name)
+            elif isinstance(node, ast.Name):
+                symbols.add(node.id)
+            elif isinstance(node, ast.Attribute):
+                symbols.add(node.attr)
+            elif isinstance(node, ast.arg):
+                symbols.add(node.arg)
+
+        for sym in sorted(symbols):
+            low = sym.lower()
+            for forb in FORBIDDEN_CEILING_SYMBOLS:
+                if forb in low:
+                    violations.append(
+                        f"{py_file.relative_to(PROJECT_ROOT)} contém símbolo proibido '{sym}' (match: '{forb}')"
+                    )
+
+    assert not violations, f"Símbolos proibidos em ceiling/: {violations}"

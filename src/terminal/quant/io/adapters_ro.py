@@ -10,6 +10,7 @@ import hashlib
 import json
 import sqlite3
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -17,7 +18,10 @@ import pandas as pd
 
 from terminal.db import PROJECT_ROOT, load_yaml, pit_select_financeiro
 from terminal.quant.contracts import (
+    B_STALE_DAYS,
     C_MIN_CENTRAL,
+    CENTRAL_FALSIFIABILITY_RULES,
+    CENTRAL_PILLARS,
     MAX_UNIVERSE_TICKERS,
     QUANT_TABLES,
     QuantDbSchemaError,
@@ -470,3 +474,417 @@ def get_quant_status_snapshot(conn: sqlite3.Connection, db_path: Path | str | No
         "db_size_bytes": db_size_bytes,
         "db_size_mb": round(db_size_bytes / (1024 * 1024), 3),
     }
+
+
+@dataclass(frozen=True)
+class LayerBSnapshot:
+    """Snapshot Point-in-Time da Camada B (MVP 2) lido de forma segura (MAX(id) por entidade)."""
+
+    asof_date: str
+    b_data_ref: str | None
+    age_days: int | None
+    b_stale: int
+    tese_geral: str | None
+    n_pilares_sem_cob: int
+    n_regras_sem_cob: int
+    pilares: dict[str, dict[str, Any]]
+    falseabilidade: dict[str, dict[str, Any]]
+    signals_mvp2: dict[str, dict[str, Any]]
+
+
+def load_layer_b_snapshot(conn: sqlite3.Connection, asof_date: str) -> LayerBSnapshot:
+    """Lê o snapshot PIT estrito (``data_ref <= asof_date``) mais recente da Camada B.
+
+    Seleciona sempre ``MAX(id)`` de cada ``pilar_id``, ``condicao_id`` e ``(sinal_id, variante)``
+    para o maior ``data_ref <= asof_date``, evitando duplicidade em tabelas append-only.
+    """
+    row_p = conn.execute(
+        "SELECT MAX(data_ref) AS d FROM pilares_semaforo WHERE data_ref IS NOT NULL AND data_ref <= ?",
+        (asof_date,),
+    ).fetchone()
+    row_f = conn.execute(
+        "SELECT MAX(data_ref) AS d FROM falseabilidade_estado WHERE data_ref IS NOT NULL AND data_ref <= ?",
+        (asof_date,),
+    ).fetchone()
+    row_s = conn.execute(
+        "SELECT MAX(data_ref) AS d FROM sinais_compostos_estado WHERE data_ref IS NOT NULL AND data_ref <= ?",
+        (asof_date,),
+    ).fetchone()
+
+    max_ref_p = str(row_p["d"]) if row_p is not None and row_p["d"] is not None else None
+    max_ref_f = str(row_f["d"]) if row_f is not None and row_f["d"] is not None else None
+    max_ref_s = str(row_s["d"]) if row_s is not None and row_s["d"] is not None else None
+
+    candidates_ref = [d for d in (max_ref_p, max_ref_f) if d is not None]
+    b_data_ref = max(candidates_ref) if candidates_ref else None
+
+    pilares: dict[str, dict[str, Any]] = {}
+    falseabilidade: dict[str, dict[str, Any]] = {}
+    signals_mvp2: dict[str, dict[str, Any]] = {}
+
+    if b_data_ref is not None:
+        p_rows = conn.execute(
+            """
+            SELECT p.id, p.pilar_id, p.periodo_referencia, p.data_ref, p.estado, p.cobertura_ok
+            FROM pilares_semaforo p
+            JOIN (
+                SELECT pilar_id, MAX(id) AS max_id
+                FROM pilares_semaforo
+                WHERE data_ref = ?
+                GROUP BY pilar_id
+            ) latest ON p.id = latest.max_id
+            ORDER BY p.pilar_id ASC
+            """,
+            (b_data_ref,),
+        ).fetchall()
+        for r in p_rows:
+            pilares[str(r["pilar_id"])] = {
+                "id": int(r["id"]),
+                "estado": str(r["estado"]),
+                "cobertura_ok": int(r["cobertura_ok"]),
+                "periodo_referencia": str(r["periodo_referencia"]),
+                "data_ref": str(r["data_ref"]),
+            }
+
+        f_rows = conn.execute(
+            """
+            SELECT f.id, f.condicao_id, f.periodo_referencia, f.data_ref, f.estado, f.cobertura_ok
+            FROM falseabilidade_estado f
+            JOIN (
+                SELECT condicao_id, MAX(id) AS max_id
+                FROM falseabilidade_estado
+                WHERE data_ref = ?
+                GROUP BY condicao_id
+            ) latest ON f.id = latest.max_id
+            ORDER BY f.condicao_id ASC
+            """,
+            (b_data_ref,),
+        ).fetchall()
+        for r in f_rows:
+            falseabilidade[str(r["condicao_id"])] = {
+                "id": int(r["id"]),
+                "estado": str(r["estado"]),
+                "cobertura_ok": int(r["cobertura_ok"]),
+                "periodo_referencia": str(r["periodo_referencia"]),
+                "data_ref": str(r["data_ref"]),
+            }
+
+    sig_ref = b_data_ref if (b_data_ref is not None and max_ref_s == b_data_ref) else max_ref_s
+    if sig_ref is not None:
+        s_rows = conn.execute(
+            """
+            SELECT s.id, s.sinal_id, s.variante, s.periodo_referencia, s.data_ref, s.estado, s.cobertura_ok
+            FROM sinais_compostos_estado s
+            JOIN (
+                SELECT sinal_id, COALESCE(variante, '') AS var_key, MAX(id) AS max_id
+                FROM sinais_compostos_estado
+                WHERE data_ref = ?
+                GROUP BY sinal_id, COALESCE(variante, '')
+            ) latest ON s.id = latest.max_id
+            ORDER BY s.sinal_id ASC, COALESCE(s.variante, '') ASC
+            """,
+            (sig_ref,),
+        ).fetchall()
+        for r in s_rows:
+            sid = str(r["sinal_id"])
+            var = str(r["variante"]).strip() if r["variante"] is not None else ""
+            key = f"{sid}_{var}" if var else sid
+            signals_mvp2[key] = {
+                "sinal_id": sid,
+                "variante": var or None,
+                "estado": str(r["estado"]),
+                "cobertura_ok": int(r["cobertura_ok"]),
+                "periodo_referencia": str(r["periodo_referencia"]),
+                "data_ref": str(r["data_ref"]),
+            }
+
+    if b_data_ref is None:
+        return LayerBSnapshot(
+            asof_date=asof_date,
+            b_data_ref=None,
+            age_days=None,
+            b_stale=1,
+            tese_geral=None,
+            n_pilares_sem_cob=len(CENTRAL_PILLARS),
+            n_regras_sem_cob=len(CENTRAL_FALSIFIABILITY_RULES),
+            pilares={},
+            falseabilidade={},
+            signals_mvp2=signals_mvp2,
+        )
+
+    age_days = (date.fromisoformat(asof_date) - date.fromisoformat(b_data_ref)).days
+    b_stale = 1 if age_days > B_STALE_DAYS else 0
+
+    n_pilares_sem_cob = sum(
+        1 for p in CENTRAL_PILLARS if p not in pilares or int(pilares[p]["cobertura_ok"]) == 0
+    )
+    n_regras_sem_cob = sum(
+        1
+        for f in CENTRAL_FALSIFIABILITY_RULES
+        if f not in falseabilidade or int(falseabilidade[f]["cobertura_ok"]) == 0
+    )
+    tese_geral = (
+        str(falseabilidade["TESE_GERAL"]["estado"]) if "TESE_GERAL" in falseabilidade else None
+    )
+
+    return LayerBSnapshot(
+        asof_date=asof_date,
+        b_data_ref=b_data_ref,
+        age_days=age_days,
+        b_stale=b_stale,
+        tese_geral=tese_geral,
+        n_pilares_sem_cob=n_pilares_sem_cob,
+        n_regras_sem_cob=n_regras_sem_cob,
+        pilares=pilares,
+        falseabilidade=falseabilidade,
+        signals_mvp2=signals_mvp2,
+    )
+
+
+def check_pit_integrity_for_ks2(
+    conn: sqlite3.Connection,
+    asof_date: str,
+    *,
+    golden_dir: Path | str | None = None,
+    anchor_date: str = "2026-12-19",
+) -> dict[str, Any]:
+    """Verifica violações PIT ou de guardas (a)–(c) / authorizer para avaliação do ``KS2_PIT``."""
+    violations: list[str] = []
+
+    # 1. Verifica violação PIT na resposta de pit_select_financeiro(asof_date)
+    try:
+        pit_rows = pit_select_financeiro(conn, asof_date)
+        for r in pit_rows:
+            dp = r.get("data_publicacao")
+            if dp is not None and str(dp)[:10] > asof_date:
+                violations.append(
+                    f"pit_leak:{r.get('ticker')}:{r.get('conceito')}:{dp}>{asof_date}"
+                )
+                break
+    except Exception as exc:
+        violations.append(f"pit_query_error:{exc}")
+
+    # 2. Verifica registros de saída PIT_VIOLATION(4), DB_SCHEMA/AUTHORIZER(9) ou REGRESSION_FAIL(10) no asof
+    has_run_log = (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='quant_run_log'"
+        ).fetchone()
+        is not None
+    )
+    if has_run_log:
+        bad_runs = conn.execute(
+            """
+            SELECT run_id, command, exit_code
+            FROM quant_run_log
+            WHERE asof_date = ? AND exit_code IN (4, 9, 10)
+            ORDER BY started_at_utc DESC
+            LIMIT 5
+            """,
+            (asof_date,),
+        ).fetchall()
+        for r in bad_runs:
+            violations.append(
+                f"run_log_exit_{int(r['exit_code'])}:{r['command']}:{r['run_id']}"
+            )
+
+    # 3. Se golden_dir for informado explicitamente, checa guardas (a) e (c)
+    if golden_dir is not None:
+        gdir = Path(golden_dir)
+        g_pit_path = gdir / "golden_pit.json"
+        if g_pit_path.exists():
+            g_pit = json.loads(g_pit_path.read_text(encoding="utf-8"))
+            for d in g_pit.get("dates", []):
+                cur = compute_pit_hash(conn, d)
+                exp = g_pit["hashes"][d]
+                if cur["sha256"] != exp["sha256"] or cur["n_rows"] != exp["n_rows"]:
+                    violations.append(f"guard_a_pit_mismatch:{d}")
+        g_anchor_path = gdir / "golden_layer_b_anchor.json"
+        if g_anchor_path.exists():
+            g_anchor = json.loads(g_anchor_path.read_text(encoding="utf-8"))
+            cur_anchor = compute_anchor_layer_b_hashes(conn, anchor_date)
+            if (
+                cur_anchor["pilares_semaforo"] != g_anchor["pilares_semaforo"]
+                or cur_anchor["falseabilidade_estado"] != g_anchor["falseabilidade_estado"]
+            ):
+                violations.append(f"guard_c_anchor_mismatch:{anchor_date}")
+
+    return {"ok": len(violations) == 0, "violations": violations}
+
+
+def load_ks_state(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+    """Lê o estado atual de todos os gatilhos em ``v_quant_ks_state``."""
+    rows = conn.execute(
+        """
+        SELECT trigger_code, last_action, asof_date, ks_id
+        FROM v_quant_ks_state
+        ORDER BY trigger_code ASC
+        """
+    ).fetchall()
+    return {str(r["trigger_code"]): dict(r) for r in rows}
+
+
+def load_active_ks_triggers(conn: sqlite3.Connection) -> list[str]:
+    """Retorna lista ordenada de gatilhos com ``last_action = 'TRIP'`` em ``v_quant_ks_state``."""
+    rows = conn.execute(
+        """
+        SELECT trigger_code
+        FROM v_quant_ks_state
+        WHERE last_action = 'TRIP'
+        ORDER BY trigger_code ASC
+        """
+    ).fetchall()
+    return [str(r["trigger_code"]) for r in rows]
+
+
+def load_latest_ks_trip(conn: sqlite3.Connection, trigger_code: str) -> dict[str, Any] | None:
+    """Retorna a linha mais recente de ``TRIP`` de ``trigger_code`` em ``quant_killswitch_log``."""
+    row = conn.execute(
+        """
+        SELECT ks_id, asof_date, trigger_code, action, regime_version, reason, detail_json, created_at_utc
+        FROM quant_killswitch_log
+        WHERE trigger_code = ? AND action = 'TRIP'
+        ORDER BY ks_id DESC
+        LIMIT 1
+        """,
+        (trigger_code,),
+    ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def load_closed_alarm_events(
+    conn: sqlite3.Connection,
+    *,
+    regime_version: str,
+    asof_date: str,
+    limit: int = 3,
+) -> list[dict[str, Any]]:
+    """Lê os últimos ``limit`` eventos fechados de alarme (E1/E2; INCONCLUSIVO ignorado) até ``asof_date``."""
+    rows = conn.execute(
+        """
+        SELECT e.event_id, e.event_type, e.open_date, o.close_date, o.outcome, o.metric_value
+        FROM quant_event e
+        JOIN quant_event_outcome o ON o.event_id = e.event_id
+        WHERE e.regime_version = ?
+          AND e.event_type IN ('E1_ESTRESSE', 'E2_DETERIORACAO')
+          AND o.close_date <= ?
+          AND o.outcome IN ('CONFIRMADO', 'INVALIDADO')
+        ORDER BY o.close_date DESC, e.open_date DESC, e.event_id DESC
+        LIMIT ?
+        """,
+        (regime_version, asof_date, int(limit)),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def has_deploy_for_date(
+    conn: sqlite3.Connection,
+    *,
+    regime_version: str,
+    asof_date: str,
+) -> bool:
+    """Retorna True se existe linha ``DEPLOY`` em ``preregistration_log`` com ``deploy_date <= asof_date``."""
+    row = conn.execute(
+        """
+        SELECT 1
+        FROM preregistration_log
+        WHERE entry_type = 'DEPLOY'
+          AND regime_version = ?
+          AND deploy_date <= ?
+        LIMIT 1
+        """,
+        (regime_version, asof_date),
+    ).fetchone()
+    return row is not None
+
+
+def has_ks4_rearm_authorization(
+    conn: sqlite3.Connection,
+    *,
+    trip_regime_version: str,
+    trip_created_at_utc: str,
+) -> bool:
+    """Verifica se existe nova ``regime_version`` (PREREG/SUPERSEDE) ou ``PROMOTE`` após o TRIP de KS4."""
+    row = conn.execute(
+        """
+        SELECT 1
+        FROM preregistration_log
+        WHERE (
+            entry_type = 'PROMOTE'
+            AND created_at_utc >= ?
+        ) OR (
+            entry_type IN ('PREREG', 'SUPERSEDE')
+            AND regime_version != ?
+            AND created_at_utc >= ?
+        )
+        LIMIT 1
+        """,
+        (trip_created_at_utc, trip_regime_version, trip_created_at_utc),
+    ).fetchone()
+    return row is not None
+
+
+def load_regime_row(
+    conn: sqlite3.Connection,
+    *,
+    asof_date: str,
+    regime_version: str,
+    history_scope: str = "VALIDATED",
+) -> dict[str, Any] | None:
+    """Lê a linha exata de ``quant_regime_daily`` para ``(asof_date, regime_version, history_scope)``."""
+    row = conn.execute(
+        """
+        SELECT *
+        FROM quant_regime_daily
+        WHERE asof_date = ? AND regime_version = ? AND history_scope = ?
+        """,
+        (asof_date, regime_version, history_scope),
+    ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def load_regime_rows_before(
+    conn: sqlite3.Connection,
+    *,
+    asof_date: str,
+    regime_version: str,
+    history_scope: str = "VALIDATED",
+    limit: int = 1,
+) -> list[dict[str, Any]]:
+    """Lê as últimas ``limit`` linhas de ``quant_regime_daily`` estritamente anteriores a ``asof_date``."""
+    rows = conn.execute(
+        """
+        SELECT *
+        FROM quant_regime_daily
+        WHERE asof_date < ? AND regime_version = ? AND history_scope = ?
+        ORDER BY asof_date DESC
+        LIMIT ?
+        """,
+        (asof_date, regime_version, history_scope, int(limit)),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def load_regime_rows_up_to(
+    conn: sqlite3.Connection,
+    *,
+    asof_date: str,
+    regime_version: str,
+    history_scope: str = "VALIDATED",
+    limit: int = 15,
+) -> list[dict[str, Any]]:
+    """Lê as últimas ``limit`` linhas de ``quant_regime_daily`` até ``asof_date`` (ordem crescente)."""
+    rows = conn.execute(
+        """
+        SELECT *
+        FROM (
+            SELECT *
+            FROM quant_regime_daily
+            WHERE asof_date <= ? AND regime_version = ? AND history_scope = ?
+            ORDER BY asof_date DESC
+            LIMIT ?
+        ) sub
+        ORDER BY asof_date ASC
+        """,
+        (asof_date, regime_version, history_scope, int(limit)),
+    ).fetchall()
+    return [dict(r) for r in rows]

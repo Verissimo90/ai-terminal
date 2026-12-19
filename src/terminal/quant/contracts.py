@@ -25,7 +25,105 @@ KS_REARM_CLEAN_DAYS = 10
 B_STALE_DAYS = 7
 MIN_ELIGIBLE_N = 252
 CI_METHOD = "WILSON_95"
+WILSON_Z_95 = 1.959964
 LATE_COMPUTE_MAX_DAYS = 5
+
+# Regimes, histerese, tetos e kill-switch (§3.4–§3.5 SPEC_QUANT.md)
+REGIME_CODES: tuple[str, ...] = (
+    "ESTRESSE",
+    "DETERIORACAO",
+    "ROTACAO_DISPERSAO",
+    "CONCENTRACAO",
+    "EXPANSAO",
+)
+REGIME_PRIORITY: dict[str, int] = {
+    "ESTRESSE": 1,
+    "DETERIORACAO": 2,
+    "ROTACAO_DISPERSAO": 3,
+    "CONCENTRACAO": 4,
+    "EXPANSAO": 5,
+}
+HYSTERESIS_ESTRESSE_ENTRY_DAYS = 2
+HYSTERESIS_ESTRESSE_EXIT_DAYS = 5
+HYSTERESIS_NORMAL_ENTRY_DAYS = 5
+
+CEILING_LEVELS: tuple[str, ...] = ("SUSPENSA", "DEFENSIVA", "REDUZIDA", "PLENA")
+CEILING_RANK: dict[str, int] = {
+    "SUSPENSA": 0,
+    "DEFENSIVA": 1,
+    "REDUZIDA": 2,
+    "PLENA": 3,
+}
+
+KS_TRIGGERS: tuple[str, ...] = (
+    "KS1_INGESTAO",
+    "KS2_PIT",
+    "KS3_DRIFT",
+    "KS4_FALSOS_ALARMES",
+    "KS5_PREREG",
+    "KS6_COBERTURA",
+)
+KS1_MISSING_ASSET_RATIO = 0.20
+KS3_DRIFT_CONSECUTIVE_DAYS = 2
+KS4_FALSE_ALARM_WINDOW = 3
+KS6_INVALID_CENTRAL_CONSECUTIVE_DAYS = 5
+
+CENTRAL_PILLARS: tuple[str, ...] = ("P2", "P3", "P4")
+CENTRAL_FALSIFIABILITY_RULES: tuple[str, ...] = ("F1", "F2", "F3")
+VALID_TESE_GERAL_DOMAIN: frozenset[str] = frozenset({"DE_PE", "ATRASOU", "FALHOU", "INCOMPLETO"})
+
+REGIME_STATE_VARS: tuple[str, ...] = (
+    "VOL_C",
+    "CORR_C",
+    "BR63_C",
+    "BR200_C",
+    "DEPTH_C",
+    "DISP63",
+    "SPREAD63",
+    "IRSPX_C",
+)
+
+FROZEN_REGIME_PARAM_KEYS: tuple[str, ...] = (
+    "VOL_C.q70",
+    "VOL_C.q90",
+    "VOL_C.max",
+    "CORR_C.q50",
+    "CORR_C.q80",
+    "CORR_C.max",
+    "BR63_C.q30",
+    "BR63_C.q50",
+    "BR200_C.q30",
+    "DEPTH_C.q50",
+    "DEPTH_C.q80",
+    "DISP63.q80",
+    "DISP63.max",
+    "SPREAD63.q80",
+)
+
+FROZEN_EVENT_PARAM_KEYS: tuple[str, ...] = (
+    "FWDVOL21_CEW.q50",
+    "FWDVOL21_CEW.q75",
+    "FWDMDD21_CEW.q25",
+    "FWDMDD21_CEW.q50",
+    "BASE.E1",
+    "BASE.E2",
+    "BASE.E3",
+    "BASE.E4",
+    "BASE.E5",
+)
+
+PREREG_CONSTANT_PARAMS: dict[str, float] = {
+    "C_MIN_ASSET_RATIO": float(C_MIN_ASSET_RATIO),
+    "C_MIN_ASSETS_CAP": float(C_MIN_ASSETS_CAP),
+    "C_MIN_WINDOW_COV": float(C_MIN_WINDOW_COV),
+    "C_MIN_BASKETS": float(C_MIN_BASKETS),
+    "C_MIN_CENTRAL": float(C_MIN_CENTRAL),
+    "KS_REARM_CLEAN_DAYS": float(KS_REARM_CLEAN_DAYS),
+    "B_STALE_DAYS": float(B_STALE_DAYS),
+    "MIN_ELIGIBLE_N": float(MIN_ELIGIBLE_N),
+    "WILSON_Z_95": float(WILSON_Z_95),
+    "LATE_COMPUTE_MAX_DAYS": float(LATE_COMPUTE_MAX_DAYS),
+}
 
 # Fatores e janelas fixas (§3.2 SPEC_QUANT.md)
 WINDOW_VALIDATED = 126
