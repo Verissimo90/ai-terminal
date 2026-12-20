@@ -12,7 +12,9 @@ Disciplina do contrato v1.1:
 
 from __future__ import annotations
 
+import re
 import sqlite3
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -166,6 +168,23 @@ def validate_manual_inputs_payload(data: dict[str, Any]) -> list[str]:
     for section in ("p1_benchmarks", "p2_leiloes_pjm", "p6_ifr_robotica"):
         for idx, entry in enumerate(data.get(section) or []):
             _require(section, idx, entry, ("metrica", "periodo", "valor", "fonte"))
+
+    # F-09: coerência temporal para blocos trimestrais (YYYYQ[1-4]): data_publicacao >= period_end
+    quarter_end_md = {"1": (3, 31), "2": (6, 30), "3": (9, 30), "4": (12, 31)}
+    for section in MANUAL_LIST_SECTIONS:
+        for idx, entry in enumerate(data.get(section) or []):
+            periodo_str = str(entry.get("periodo", "") or "").strip()
+            pub_str = str(entry.get("data_publicacao", "") or "").strip()
+            m_q = re.fullmatch(r"(\d{4})Q([1-4])", periodo_str)
+            if m_q and re.fullmatch(r"\d{4}-\d{2}-\d{2}", pub_str):
+                y = int(m_q.group(1))
+                mm, dd = quarter_end_md[m_q.group(2)]
+                period_end = date(y, mm, dd).isoformat()
+                if pub_str < period_end:
+                    raise ValueError(
+                        f"Coerência temporal violada na entrada #{idx} de '{section}': "
+                        f"data_publicacao ({pub_str}) < period_end ({period_end}) para periodo={periodo_str}."
+                    )
 
     return warnings
 

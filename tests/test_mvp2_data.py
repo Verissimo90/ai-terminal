@@ -736,3 +736,72 @@ def test_6_cli_parser_update_mvp2_data() -> None:
     assert args.skip_fred is False
     assert args.skip_edgar is False
     assert args.skip_manual is True
+
+
+def test_7_f09_manual_inputs_quarterly_coherence_and_panw_ma_note() -> None:
+    """F-09: garante data_publicacao >= period_end para blocos trimestrais e nota de M&A em PANW 2026Q1."""
+    import re
+    from datetime import date
+
+    from terminal.db import DEFAULT_MANUAL_INPUTS_PATH, load_yaml
+
+    # 1. manual_inputs.yaml real passa integralmente na validação (incl. P1.3 corrigido)
+    real_data = load_yaml(DEFAULT_MANUAL_INPUTS_PATH)
+    validate_manual_inputs_payload(real_data)
+
+    quarter_end_md = {"1": (3, 31), "2": (6, 30), "3": (9, 30), "4": (12, 31)}
+    quarterly_checked = 0
+    for sec, entries in real_data.items():
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            p = str(entry.get("periodo", "") or "").strip()
+            dp = str(entry.get("data_publicacao", "") or "").strip()
+            m_q = re.fullmatch(r"(\d{4})Q([1-4])", p)
+            if m_q and re.fullmatch(r"\d{4}-\d{2}-\d{2}", dp):
+                mm, dd = quarter_end_md[m_q.group(2)]
+                pe = date(int(m_q.group(1)), mm, dd).isoformat()
+                assert dp >= pe, f"Violação em {sec}: {p} ({pe}) vs data_publicacao={dp}"
+                quarterly_checked += 1
+    assert quarterly_checked > 0
+
+    # P1.3 usa data de publicação ISO (não mais trimestre futuro em relação a data_publicacao)
+    p13_rows = [
+        e for e in (real_data.get("p1_benchmarks") or [])
+        if str(e.get("metrica", "")).upper() == "P1.3"
+    ]
+    assert len(p13_rows) == 3
+    for row in p13_rows:
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(row["periodo"]))
+        assert str(row["periodo"]) == str(row["data_publicacao"])
+
+    # 2. Validador rejeita entrada trimestral com data_publicacao < period_end
+    with pytest.raises(ValueError, match="period_end"):
+        validate_manual_inputs_payload(
+            {
+                "p1_benchmarks": [
+                    {
+                        "entidade": "SWE_BENCH_VERIFIED",
+                        "metrica": "P1.3",
+                        "periodo": "2025Q3",
+                        "valor": 0.43,
+                        "fonte": "SWE-bench",
+                        "data_publicacao": "2025-08-07",
+                    }
+                ]
+            }
+        )
+
+    # 3. Nota explícita de M&A em PANW 2026Q1 preservando valor oficial SEC
+    panw_26q1 = [
+        e
+        for e in (real_data.get("arr_ciberseguranca") or [])
+        if str(e.get("ticker", "")).upper() == "PANW" and str(e.get("periodo", "")) == "2026Q1"
+    ]
+    assert len(panw_26q1) == 1
+    assert float(panw_26q1[0]["valor_usd"]) == pytest.approx(8_100_000_000.0)
+    obs = str(panw_26q1[0].get("observacao", ""))
+    assert "inorgânico" in obs.lower()
+    assert "CyberArk" in obs and "Chronosphere" in obs and "1,6 bi" in obs

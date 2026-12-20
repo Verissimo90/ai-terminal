@@ -1757,7 +1757,7 @@ arr_ciberseguranca:
   fonte: SEC EDGAR PANW 10-Q (0001327567-26-000015)
   fonte_url: https://www.sec.gov/Archives/edgar/data/1327567/000132756726000015/panw-20260430.htm
   data_publicacao: '2026-06-03'
-  observacao: 'Next-Gen Security ARR Q3 FY26 (30/04/2026): US$ 8,1 bi (inclui US$ 1,6 bi de CyberArk e Chronosphere)'
+  observacao: 'Next-Gen Security ARR Q3 FY26 (30/04/2026): US$ 8,1 bi — NOTA M&A (F-09): inclui componente inorgânico de ~US$ 1,6 bi oriundo das aquisições de CyberArk e Chronosphere (quebra de comparabilidade orgânica YoY; valor oficial da SEC preservado sem ajuste).'
 - ticker: PANW
   metrica: NGS_ARR
   periodo: 2026Q2
@@ -1994,7 +1994,7 @@ p1_benchmarks:
   observacao: 'Preço blended 3:1 (3*p_in+p_out)/4 = (3*0.030+0.130)/4 = US$ 0.0550/1M tokens a capacidade constante (GPQA Diamond S_ref >= 56,0%, Epoch AI): qwen3.7-flash (snapshot qwen3.7-flash-2026-07-15, tier 0<Token<=32K International; Epoch AI gpqa_diamond.csv: 82.32% thinking / 80.81% non-thinking; input US$ 0.030/1M, output US$ 0.130/1M; URLs: https://epoch.ai/data/benchmark_data.zip e https://www.alibabacloud.com/help/en/model-studio/model-pricing).'
 - entidade: SWE_BENCH_VERIFIED
   metrica: P1.3
-  periodo: 2025Q3
+  periodo: '2025-08-07'
   valor: 0.431354
   classe_dado: C
   in_sample: true
@@ -2004,7 +2004,7 @@ p1_benchmarks:
   observacao: 'Custo por tarefa resolvida em US$ (custo total US$ 140.19 / 325 tarefas resolvidas de 500 = 65.0%, harness fixo mini-SWE-agent, corte >= 65%): GPT 5 (2025-08-07) (medium).'
 - entidade: SWE_BENCH_VERIFIED
   metrica: P1.3
-  periodo: 2025Q4
+  periodo: '2025-12-11'
   valor: 0.390812
   classe_dado: C
   in_sample: true
@@ -2014,7 +2014,7 @@ p1_benchmarks:
   observacao: 'Custo por tarefa resolvida em US$ (custo total US$ 134.83 / 345 tarefas resolvidas de 500 = 69.0%, harness fixo mini-SWE-agent, corte >= 65%): GPT 5.2 (2025-12-11).'
 - entidade: SWE_BENCH_VERIFIED
   metrica: P1.3
-  periodo: 2026Q1
+  periodo: '2026-02-17'
   valor: 0.096675
   classe_dado: C
   in_sample: true
