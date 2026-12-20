@@ -758,7 +758,7 @@ def load_closed_alarm_events(
     asof_date: str,
     limit: int = 3,
 ) -> list[dict[str, Any]]:
-    """Lê os últimos ``limit`` eventos fechados de alarme (E1/E2; INCONCLUSIVO ignorado) até ``asof_date``."""
+    """Lê os últimos ``limit`` eventos fechados OOS não-sobrepostos de alarme (E1/E2; INCONCLUSIVO ignorado) até ``asof_date``."""
     rows = conn.execute(
         """
         SELECT e.event_id, e.event_type, e.open_date, o.close_date, o.outcome, o.metric_value
@@ -766,6 +766,8 @@ def load_closed_alarm_events(
         JOIN quant_event_outcome o ON o.event_id = e.event_id
         WHERE e.regime_version = ?
           AND e.event_type IN ('E1_ESTRESSE', 'E2_DETERIORACAO')
+          AND e.in_sample = 0
+          AND o.counted_nonoverlap = 1
           AND o.close_date <= ?
           AND o.outcome IN ('CONFIRMADO', 'INVALIDADO')
         ORDER BY o.close_date DESC, e.open_date DESC, e.event_id DESC

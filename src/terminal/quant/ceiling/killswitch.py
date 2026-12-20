@@ -304,7 +304,7 @@ def _eval_ks4_on_date(
     target_date: str,
     regime_version: str,
 ) -> TriggerEvaluation:
-    """KS4_FALSOS_ALARMES: 3 últimos eventos fechados E1/E2 (INCONCLUSIVO ignorado) todos INVALIDADO."""
+    """KS4_FALSOS_ALARMES: 3 últimos eventos fechados OOS (in_sample=0, counted_nonoverlap=1) E1/E2 (INCONCLUSIVO ignorado) todos INVALIDADO."""
     events = load_closed_alarm_events(
         conn,
         regime_version=regime_version,

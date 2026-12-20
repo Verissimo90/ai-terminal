@@ -381,7 +381,18 @@ def test_ks4_false_alarms_trip_and_blocked_direct_rearm_ac_4b_4(ready_4b_db: dic
 
     conn = get_connection(db_path)
     try:
-        # Insere 3 eventos E1/E2 fechados como INVALIDADO + 1 INCONCLUSIVO mais recente (deve ser ignorado)
+        # Registra DEPLOY antes dos 3 eventos OOS (in_sample=0, counted_nonoverlap=1)
+        deploy_date = val_dates[-80]
+        conn.execute(
+            """
+            INSERT INTO preregistration_log
+                (entry_type, tag, regime_version, signal_version, preregistration_sha256,
+                 deploy_date, frozen_asof, created_at_utc, notes)
+            VALUES ('DEPLOY', 'deploy-ks4-v1', ?, ?, ?, ?, '2026-12-18', ?, 'Deploy OOS para teste KS4')
+            """,
+            (REGIME_VERSION, SIGNAL_VERSION, sha, deploy_date, f"{deploy_date}T00:00:00Z"),
+        )
+        # Insere 3 eventos OOS E1/E2 fechados como INVALIDADO + 1 INCONCLUSIVO mais recente (deve ser ignorado)
         events = [
             ("ev-1", "E1_ESTRESSE", val_dates[-80], 21, val_dates[-59], val_dates[-59], "INVALIDADO", 0.12),
             ("ev-2", "E2_DETERIORACAO", val_dates[-65], 21, val_dates[-44], val_dates[-44], "INVALIDADO", -0.01),
@@ -394,17 +405,17 @@ def test_ks4_false_alarms_trip_and_blocked_direct_rearm_ac_4b_4(ready_4b_db: dic
                 INSERT INTO quant_event
                     (event_id, event_type, regime_version, signal_version, preregistration_sha256,
                      open_date, horizon_h, due_date_est, in_sample, context_json, computed_at_utc)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, '{}', '2026-12-19T00:00:00Z')
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, '{}', ?)
                 """,
-                (eid, etype, REGIME_VERSION, SIGNAL_VERSION, sha, odate, h, ddate),
+                (eid, etype, REGIME_VERSION, SIGNAL_VERSION, sha, odate, h, ddate, f"{odate}T22:00:00Z"),
             )
             conn.execute(
                 """
                 INSERT INTO quant_event_outcome
                     (event_id, close_date, outcome, metric_name, metric_value, counted_nonoverlap, computed_at_utc)
-                VALUES (?, ?, ?, 'FWD_VOL21', ?, 1, '2026-12-19T00:00:00Z')
+                VALUES (?, ?, ?, 'FWD_VOL21', ?, 1, ?)
                 """,
-                (eid, cdate, outcome, mval),
+                (eid, cdate, outcome, mval, f"{cdate}T22:00:00Z"),
             )
         conn.commit()
     finally:
@@ -429,26 +440,26 @@ def test_ks4_false_alarms_trip_and_blocked_direct_rearm_ac_4b_4(ready_4b_db: dic
     assert env_blk["result"]["rearm_accepted"] is False
     assert env_blk["result"]["error_code"] == "KS4_REARM_BLOCKED"
 
-    # Mesmo após inserir um evento CONFIRMADO recente (condição limpa) e PROMOTE -> agora aceita!
+    # Mesmo após inserir um evento OOS CONFIRMADO recente (condição limpa) e PROMOTE -> agora aceita!
     conn = get_connection(db_path)
     try:
-        # Evento CONFIRMADO anterior à janela de 10 pregões limpos (em val_dates[-14])
+        # Evento OOS CONFIRMADO anterior à janela de 10 pregões limpos (em val_dates[-14])
         conn.execute(
             """
             INSERT INTO quant_event
                 (event_id, event_type, regime_version, signal_version, preregistration_sha256,
                  open_date, horizon_h, due_date_est, in_sample, context_json, computed_at_utc)
-            VALUES ('ev-5', 'E1_ESTRESSE', ?, ?, ?, ?, 21, ?, 1, '{}', '2026-12-19T00:00:00Z')
+            VALUES ('ev-5', 'E1_ESTRESSE', ?, ?, ?, ?, 21, ?, 0, '{}', ?)
             """,
-            (REGIME_VERSION, SIGNAL_VERSION, sha, val_dates[-35], val_dates[-14]),
+            (REGIME_VERSION, SIGNAL_VERSION, sha, val_dates[-35], val_dates[-14], f"{val_dates[-35]}T22:00:00Z"),
         )
         conn.execute(
             """
             INSERT INTO quant_event_outcome
                 (event_id, close_date, outcome, metric_name, metric_value, counted_nonoverlap, computed_at_utc)
-            VALUES ('ev-5', ?, 'CONFIRMADO', 'FWD_VOL21', 0.45, 1, '2026-12-19T00:00:00Z')
+            VALUES ('ev-5', ?, 'CONFIRMADO', 'FWD_VOL21', 0.45, 1, ?)
             """,
-            (val_dates[-14],),
+            (val_dates[-14], f"{val_dates[-14]}T22:00:00Z"),
         )
         conn.execute(
             """
@@ -474,6 +485,116 @@ def test_ks4_false_alarms_trip_and_blocked_direct_rearm_ac_4b_4(ready_4b_db: dic
     )
     assert c_rearm_ok == int(ExitCode.OK), f"Rearme KS4 apos PROMOTE falhou: {env_ok}"
     assert env_ok["result"]["rearm_accepted"] is True
+
+
+def test_ks4_ignores_insample_events_b2_1_leak(ready_4b_db: dict[str, Any]) -> None:
+    """F-01 (B2_1_KS4_INSAMPLE_LEAK): DEPLOY registrado, 0 eventos OOS (in_sample=0),
+    3 eventos in_sample=1 INVALIDADO -> KS4 NÃO dispara (exit 0).
+    """
+    info = ready_4b_db
+    db_path = info["db_path"]
+    sha = info["prereg_sha"]
+    val_dates = info["validated_dates"]
+    deploy_date = val_dates[-80]
+    trip_date = val_dates[-15]
+
+    conn = get_connection(db_path)
+    try:
+        conn.execute(
+            """
+            INSERT INTO preregistration_log
+                (entry_type, tag, regime_version, signal_version, preregistration_sha256,
+                 deploy_date, frozen_asof, created_at_utc, notes)
+            VALUES ('DEPLOY', 'deploy-v1', ?, ?, ?, ?, '2026-12-18', ?, 'Deploy para teste B2_1')
+            """,
+            (REGIME_VERSION, SIGNAL_VERSION, sha, deploy_date, f"{deploy_date}T00:00:00Z"),
+        )
+        events = [
+            ("ev-is-1", "E1_ESTRESSE", val_dates[-120], 21, val_dates[-99], val_dates[-99], "INVALIDADO", 0.12),
+            ("ev-is-2", "E2_DETERIORACAO", val_dates[-105], 21, val_dates[-84], val_dates[-84], "INVALIDADO", -0.01),
+            ("ev-is-3", "E1_ESTRESSE", val_dates[-90], 21, val_dates[-69], val_dates[-69], "INVALIDADO", 0.11),
+        ]
+        for eid, etype, odate, h, ddate, cdate, outcome, mval in events:
+            conn.execute(
+                """
+                INSERT INTO quant_event
+                    (event_id, event_type, regime_version, signal_version, preregistration_sha256,
+                     open_date, horizon_h, due_date_est, in_sample, context_json, computed_at_utc)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, '{}', ?)
+                """,
+                (eid, etype, REGIME_VERSION, SIGNAL_VERSION, sha, odate, h, ddate, f"{odate}T22:00:00Z"),
+            )
+            conn.execute(
+                """
+                INSERT INTO quant_event_outcome
+                    (event_id, close_date, outcome, metric_name, metric_value, counted_nonoverlap, computed_at_utc)
+                VALUES (?, ?, ?, 'FWD_VOL21', ?, 1, ?)
+                """,
+                (eid, cdate, outcome, mval, f"{cdate}T22:00:00Z"),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    c_ks, env_ks = run_quant_command(_ns(quant_command="killswitch", db=db_path, asof=trip_date))
+    assert c_ks == int(ExitCode.OK), f"KS4 não deveria disparar com eventos in_sample=1: {env_ks}"
+    assert "KS4_FALSOS_ALARMES" not in env_ks["result"]["active_triggers"]
+    assert env_ks["result"]["evaluations"]["KS4_FALSOS_ALARMES"]["condition_true"] is False
+    assert env_ks["result"]["evaluations"]["KS4_FALSOS_ALARMES"]["detail"]["n_closed_alarms_checked"] == 0
+
+
+def test_ks4_ignores_overlapped_oos_events(ready_4b_db: dict[str, Any]) -> None:
+    """F-01: 3 eventos OOS (in_sample=0) INVALIDADO com counted_nonoverlap=0 -> KS4 NÃO dispara (exit 0)."""
+    info = ready_4b_db
+    db_path = info["db_path"]
+    sha = info["prereg_sha"]
+    val_dates = info["validated_dates"]
+    deploy_date = val_dates[-80]
+    trip_date = val_dates[-15]
+
+    conn = get_connection(db_path)
+    try:
+        conn.execute(
+            """
+            INSERT INTO preregistration_log
+                (entry_type, tag, regime_version, signal_version, preregistration_sha256,
+                 deploy_date, frozen_asof, created_at_utc, notes)
+            VALUES ('DEPLOY', 'deploy-v1', ?, ?, ?, ?, '2026-12-18', ?, 'Deploy para teste nonoverlap')
+            """,
+            (REGIME_VERSION, SIGNAL_VERSION, sha, deploy_date, f"{deploy_date}T00:00:00Z"),
+        )
+        events = [
+            ("ev-ov-1", "E1_ESTRESSE", val_dates[-75], 21, val_dates[-54], val_dates[-54], "INVALIDADO", 0.12),
+            ("ev-ov-2", "E2_DETERIORACAO", val_dates[-70], 21, val_dates[-49], val_dates[-49], "INVALIDADO", -0.01),
+            ("ev-ov-3", "E1_ESTRESSE", val_dates[-65], 21, val_dates[-44], val_dates[-44], "INVALIDADO", 0.11),
+        ]
+        for eid, etype, odate, h, ddate, cdate, outcome, mval in events:
+            conn.execute(
+                """
+                INSERT INTO quant_event
+                    (event_id, event_type, regime_version, signal_version, preregistration_sha256,
+                     open_date, horizon_h, due_date_est, in_sample, context_json, computed_at_utc)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, '{}', ?)
+                """,
+                (eid, etype, REGIME_VERSION, SIGNAL_VERSION, sha, odate, h, ddate, f"{odate}T22:00:00Z"),
+            )
+            conn.execute(
+                """
+                INSERT INTO quant_event_outcome
+                    (event_id, close_date, outcome, metric_name, metric_value, counted_nonoverlap, computed_at_utc)
+                VALUES (?, ?, ?, 'FWD_VOL21', ?, 0, ?)
+                """,
+                (eid, cdate, outcome, mval, f"{cdate}T22:00:00Z"),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    c_ks, env_ks = run_quant_command(_ns(quant_command="killswitch", db=db_path, asof=trip_date))
+    assert c_ks == int(ExitCode.OK), f"KS4 não deveria disparar com counted_nonoverlap=0: {env_ks}"
+    assert "KS4_FALSOS_ALARMES" not in env_ks["result"]["active_triggers"]
+    assert env_ks["result"]["evaluations"]["KS4_FALSOS_ALARMES"]["condition_true"] is False
+    assert env_ks["result"]["evaluations"]["KS4_FALSOS_ALARMES"]["detail"]["n_closed_alarms_checked"] == 0
 
 
 @pytest.mark.parametrize("tamper_target", ["regime_definitions", "quant_param_frozen"])

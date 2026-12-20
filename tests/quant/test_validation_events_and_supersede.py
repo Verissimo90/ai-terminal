@@ -538,7 +538,29 @@ def test_ks4_integration_with_real_events_and_e5_positive_confirmation(tmp_path:
         assert opened["events"][0]["open_date"] == "2026-09-20"
         assert "2026-09-10" in opened["skipped_unconfirmed_e5_dates"]
 
-        # Popula 4 alarmes fechados E1/E2: 1 INCONCLUSIVO recente + 3 INVALIDADO -> KS4 deve disparar!
+        # Registra DEPLOY antes dos 4 alarmes fechados OOS (in_sample=0, counted_nonoverlap=1)
+        writer.insert_rows_idempotent(
+            "preregistration_log",
+            [
+                {
+                    "entry_type": "DEPLOY",
+                    "tag": "deploy-ks4-v1",
+                    "regime_version": REGIME_VERSION,
+                    "signal_version": SIGNAL_VERSION,
+                    "preregistration_sha256": sha,
+                    "supersedes_sha256": None,
+                    "deploy_date": "2026-08-01",
+                    "frozen_asof": "2026-12-18",
+                    "git_commit": None,
+                    "created_at_utc": "2026-08-01T00:00:00Z",
+                    "notes": "Deploy OOS para teste KS4",
+                }
+            ],
+            pk_cols=["entry_type", "tag", "preregistration_sha256"],
+            check_sha256=False,
+        )
+
+        # Popula 4 alarmes fechados OOS E1/E2: 1 INCONCLUSIVO recente + 3 INVALIDADO -> KS4 deve disparar!
         alarms = [
             ("E1_ESTRESSE", "2026-08-03", "2026-09-01", "INVALIDADO", 0.15),
             ("E2_DETERIORACAO", "2026-09-02", "2026-10-01", "INVALIDADO", -0.01),
@@ -559,7 +581,7 @@ def test_ks4_integration_with_real_events_and_e5_positive_confirmation(tmp_path:
                         "open_date": od,
                         "horizon_h": 21,
                         "due_date_est": cd,
-                        "in_sample": 1,
+                        "in_sample": 0,
                         "context_json": "{}",
                         "computed_at_utc": f"{od}T22:00:00Z",
                     }
