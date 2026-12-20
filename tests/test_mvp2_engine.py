@@ -714,3 +714,118 @@ def test_8_in_sample_flag_pit_cutoff_idempotency_and_cli_parser(tmp_path: Path) 
     assert args_upd.command == "update-mvp2"
     assert args_upd.skip_prices is True
     assert args_upd.skip_edgar is True
+
+
+# =============================================================================
+# Teste 9 (F-06 + UI-P1): Governança de P1.2 (staleness + S_ref) e n_registros
+# =============================================================================
+
+
+def test_9_p1_governance_staleness_sref_and_ui_n_registros(tmp_path: Path) -> None:
+    conn = init_db(db_path=tmp_path / "p1_governance.db")
+    try:
+        # P1.1 (METR): última publicação 2026-04-07 -> 255 dias em 2026-12-18 (<= 365, fresco)
+        _insert_manual(
+            conn,
+            categoria="P1_BENCHMARK",
+            entidade="METR",
+            metrica="P1.1",
+            periodo="2026-02-05",
+            valor=718.807,
+            classe_dado="C",
+            data_publicacao="2026-02-05",
+        )
+        _insert_manual(
+            conn,
+            categoria="P1_BENCHMARK",
+            entidade="METR",
+            metrica="P1.1",
+            periodo="2026-04-07",
+            valor=1044.78,
+            classe_dado="C",
+            data_publicacao="2026-04-07",
+        )
+        # P1.2 (Epoch AI): última publicação 2025-02-05 -> 682 dias em 2026-12-18 (> 365, obsoleto)
+        _insert_manual(
+            conn,
+            categoria="P1_BENCHMARK",
+            entidade="EPOCH_AI",
+            metrica="P1.2",
+            periodo="2024-12-26",
+            valor=0.4775,
+            classe_dado="C",
+            data_publicacao="2024-12-26",
+        )
+        _insert_manual(
+            conn,
+            categoria="P1_BENCHMARK",
+            entidade="EPOCH_AI",
+            metrica="P1.2",
+            periodo="2025-02-05",
+            valor=0.175,
+            classe_dado="C",
+            data_publicacao="2025-02-05",
+        )
+        conn.commit()
+
+        # 1. Com P1.2 em 681/682 dias (2025-02-05 vs 2026-12-18/19) e s_ref_fixado_thesis_log=null -> P1 INCOMPLETO
+        rep_stale = evaluate_mvp2_engine(conn, data_ref="2026-12-18", periodo_referencia="2026Q3")
+        p1_stale = rep_stale["pilares"]["estados"]["P1"]
+        assert p1_stale["estado"] == "INCOMPLETO"
+        assert p1_stale["cobertura_ok"] == 0
+        assert p1_stale["detalhes"]["n_registros"] == 4
+        assert p1_stale["detalhes"]["kpis_encontrados"] == ["P1.1", "P1.2"]
+        assert p1_stale["detalhes"]["p1_1_defasagem_dias"] == 255
+        assert p1_stale["detalhes"]["p1_2_defasagem_dias"] == 681
+        assert "681" in p1_stale["detalhes"]["motivo"]
+        assert "S_ref" in p1_stale["detalhes"]["motivo"]
+
+        rep_stale_19 = evaluate_mvp2_engine(conn, data_ref="2026-12-19", periodo_referencia="2026Q3")
+        p1_stale_19 = rep_stale_19["pilares"]["estados"]["P1"]
+        assert p1_stale_19["estado"] == "INCOMPLETO"
+        assert p1_stale_19["cobertura_ok"] == 0
+        assert p1_stale_19["detalhes"]["p1_2_defasagem_dias"] == 682
+        assert "682" in p1_stale_19["detalhes"]["motivo"]
+
+        # 2. Adiciona P1.2 fresco (2026-06-01 -> 200 dias <= 365), mas S_ref ainda null -> continua INCOMPLETO
+        _insert_manual(
+            conn,
+            categoria="P1_BENCHMARK",
+            entidade="EPOCH_AI",
+            metrica="P1.2",
+            periodo="2026-06-01",
+            valor=0.09,
+            classe_dado="C",
+            data_publicacao="2026-06-01",
+        )
+        conn.commit()
+        rep_no_sref = evaluate_mvp2_engine(conn, data_ref="2026-12-18", periodo_referencia="2026Q3")
+        p1_no_sref = rep_no_sref["pilares"]["estados"]["P1"]
+        assert p1_no_sref["estado"] == "INCOMPLETO"
+        assert p1_no_sref["cobertura_ok"] == 0
+        assert p1_no_sref["detalhes"]["n_registros"] == 5
+        assert "S_ref" in p1_no_sref["detalhes"]["motivo"]
+
+        # 3. Fixa S_ref em cfg_limiares -> P1.1 (255d) + P1.2 (200d) + S_ref fixado -> P1 VERDE com n_registros > 0
+        row_p12 = conn.execute("SELECT valor_json FROM cfg_limiares WHERE chave = 'kpi.P1.2'").fetchone()
+        assert row_p12 is not None
+        spec_p12 = json.loads(row_p12["valor_json"])
+        assert spec_p12.get("p1_2_max_staleness_dias") == 365
+        spec_p12["s_ref_fixado_thesis_log"] = "GPQA Diamond >= 56.0% (Epoch AI)"
+        conn.execute(
+            "UPDATE cfg_limiares SET valor_json = ? WHERE chave = 'kpi.P1.2'",
+            (json.dumps(spec_p12, sort_keys=True, ensure_ascii=False),),
+        )
+        conn.commit()
+
+        rep_ok = evaluate_mvp2_engine(conn, data_ref="2026-12-18", periodo_referencia="2026Q3")
+        p1_ok = rep_ok["pilares"]["estados"]["P1"]
+        assert p1_ok["estado"] == "VERDE"
+        assert p1_ok["cobertura_ok"] == 1
+        assert p1_ok["detalhes"]["n_registros"] == 5
+        assert p1_ok["detalhes"]["kpis_encontrados"] == ["P1.1", "P1.2"]
+        assert p1_ok["detalhes"]["p1_1_defasagem_dias"] == 255
+        assert p1_ok["detalhes"]["p1_2_defasagem_dias"] == 200
+        assert p1_ok["detalhes"]["s_ref_fixado_thesis_log"] == "GPQA Diamond >= 56.0% (Epoch AI)"
+    finally:
+        conn.close()

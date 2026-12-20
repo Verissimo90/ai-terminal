@@ -39,6 +39,7 @@ kpis:
     pilar: P1
     cadencia: "EVENTO_MENSAL"
     classe: "C"
+    p1_1_max_staleness_dias: 365
     status_calibracao: "PENDENTE_CALIBRACAO"
   P1.2:
     nome: "Preço de inferência a capacidade constante"
@@ -47,6 +48,7 @@ kpis:
     classe: "C"
     pesos_tokens: { input: 0.75, output: 0.25 }
     s_ref_fixado_thesis_log: null
+    p1_2_max_staleness_dias: 365
     status_calibracao: "PENDENTE_CALIBRACAO"
   P1.3:
     nome: "Custo por tarefa concluída"

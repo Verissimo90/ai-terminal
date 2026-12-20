@@ -644,3 +644,55 @@ def test_kpi_valores_dedup_orders_by_id_desc_over_calculado_em(tmp_path: Path) -
     dio_df = series["dio"]
     assert len(dio_df) == 1
     assert float(dio_df.iloc[0]["dio_ttm"]) == pytest.approx(111.5)
+
+
+def test_ui_p1_card_displays_n_registros_nonzero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """UI-P1: cartão P1 no Streamlit deve exibir n_registros > 0 tanto em VERDE quanto em INCOMPLETO por staleness."""
+    streamlit_testing = pytest.importorskip("streamlit.testing.v1")
+    AppTest = streamlit_testing.AppTest
+
+    # 1. Ramo VERDE com n_registros > 0
+    db_path = _create_temp_migrated_db(tmp_path, "ui_p1_n_registros.db")
+    _populate_synthetic_mvp2_db(db_path, all_complete=True)
+
+    monkeypatch.setenv("TERMINAL_DB_PATH", str(db_path))
+    at = AppTest.from_file(str(STREAMLIT_APP_PATH), default_timeout=10).run()
+    assert not at.exception
+    md_tab1 = "\n".join(m.value for m in at.markdown)
+    assert "Benchmarks manuais carregados: **4** (P1.1, P1.2)." in md_tab1
+    assert "Benchmarks manuais carregados: **0**" not in md_tab1
+
+    # 2. Ramo INCOMPLETO por staleness com n_registros > 0
+    db_stale = _create_temp_migrated_db(tmp_path, "ui_p1_stale.db")
+    _populate_synthetic_mvp2_db(db_stale, all_complete=True)
+    conn = sqlite3.connect(db_stale)
+    try:
+        stale_det = {
+            "nome": "Fronteira Tecnológica (Capacidade & Custo de Inferência)",
+            "kpis_obrigatorios": ["P1.1", "P1.2"],
+            "kpis_encontrados": ["P1.1", "P1.2"],
+            "n_registros": 5,
+            "p1_1_subindo": True,
+            "p1_2_caindo": True,
+            "p1_2_defasagem_dias": 682,
+            "motivo": "P1 INCOMPLETO: P1.2 obsoleto (defasagem 682 dias > limite 365 dias).",
+            "inputs_faltantes": ["p1_benchmarks (atualizar P1.2: defasagem 682 dias > 365d)"],
+        }
+        conn.execute(
+            """
+            INSERT INTO pilares_semaforo (
+                pilar_id, periodo_referencia, data_ref, estado, cobertura_ok, in_sample, detalhes_json
+            ) VALUES ('P1', '2026Q3', '2026-12-20', 'INCOMPLETO', 0, 1, ?)
+            """,
+            (json.dumps(stale_det, ensure_ascii=False),),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    monkeypatch.setenv("TERMINAL_DB_PATH", str(db_stale))
+    at_stale = AppTest.from_file(str(STREAMLIT_APP_PATH), default_timeout=10).run()
+    assert not at_stale.exception
+    md_stale = "\n".join(m.value for m in at_stale.markdown)
+    assert "Benchmarks manuais carregados: **5** (P1.1, P1.2)." in md_stale
+    assert "Benchmarks manuais carregados: **0**" not in md_stale

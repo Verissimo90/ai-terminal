@@ -20,7 +20,7 @@ import sqlite3
 from datetime import date
 from typing import Any, Mapping, Sequence
 
-from terminal.db import transaction, utc_now_iso
+from terminal.db import DEFAULT_CONFIG_DIR, load_yaml, transaction, utc_now_iso
 from terminal.engine.common import (
     BIG4_TICKERS,
     CIBER_TICKERS,
@@ -1034,11 +1034,67 @@ def _evaluate_s5_variant(
 # =============================================================================
 
 
+DEFAULT_P1_1_MAX_STALENESS_DIAS = 365
+DEFAULT_P1_2_MAX_STALENESS_DIAS = 365
+
+
+def _load_p1_governance_config(conn: sqlite3.Connection | None) -> dict[str, Any]:
+    """Lê parâmetros de governança de P1 (staleness e S_ref) de ``cfg_limiares`` com fallback em ``limiares.yaml``."""
+    p1_1_spec: dict[str, Any] = {}
+    p1_2_spec: dict[str, Any] = {}
+
+    if conn is not None:
+        try:
+            rows = conn.execute(
+                "SELECT chave, valor_json FROM cfg_limiares WHERE chave IN ('kpi.P1.1', 'kpi.P1.2')"
+            ).fetchall()
+            for r in rows:
+                try:
+                    parsed = json.loads(str(r["valor_json"]))
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    parsed = {}
+                if isinstance(parsed, dict):
+                    if str(r["chave"]) == "kpi.P1.1":
+                        p1_1_spec = parsed
+                    elif str(r["chave"]) == "kpi.P1.2":
+                        p1_2_spec = parsed
+        except sqlite3.Error:
+            pass
+
+    limiares_path = DEFAULT_CONFIG_DIR / "limiares.yaml"
+    if (not p1_1_spec or not p1_2_spec) and limiares_path.exists():
+        try:
+            yaml_kpis = (load_yaml(limiares_path) or {}).get("kpis", {})
+            if not p1_1_spec and isinstance(yaml_kpis.get("P1.1"), dict):
+                p1_1_spec = dict(yaml_kpis["P1.1"])
+            if not p1_2_spec and isinstance(yaml_kpis.get("P1.2"), dict):
+                p1_2_spec = dict(yaml_kpis["P1.2"])
+        except Exception:
+            pass
+
+    def _int_or_default(val: Any, default: int) -> int:
+        try:
+            return int(val) if val is not None else default
+        except (TypeError, ValueError):
+            return default
+
+    return {
+        "p1_1_max_staleness_dias": _int_or_default(
+            p1_1_spec.get("p1_1_max_staleness_dias"), DEFAULT_P1_1_MAX_STALENESS_DIAS
+        ),
+        "p1_2_max_staleness_dias": _int_or_default(
+            p1_2_spec.get("p1_2_max_staleness_dias"), DEFAULT_P1_2_MAX_STALENESS_DIAS
+        ),
+        "s_ref_fixado_thesis_log": p1_2_spec.get("s_ref_fixado_thesis_log"),
+    }
+
+
 def _evaluate_pilares(
     ref_q: str | None,
     data_ref: str,
     ctx: Mapping[str, Any],
     fals_condicoes: Mapping[str, Mapping[str, Any]],
+    p1_governance: Mapping[str, Any] | None = None,
 ) -> dict[str, dict[str, Any]]:
     manual_by_cat = ctx["bundle"]["manual_by_categoria"]
     pilares: dict[str, dict[str, Any]] = {}
@@ -1046,7 +1102,15 @@ def _evaluate_pilares(
     # --- P1: Fronteira Tecnológica (P1.1, P1.2, P1.3 via p1_benchmarks) ---
     p1_entries = manual_by_cat.get("P1_BENCHMARK", [])
     p1_metrics = {str(e["metrica"]).upper() for e in p1_entries}
-    if len(p1_entries) < 2 or not ({"P1.1", "P1.2"} <= p1_metrics or len(p1_metrics) >= 2):
+    p1_kpis_encontrados = sorted(p1_metrics)
+    p1_n_registros = len(p1_entries)
+    gov = dict(p1_governance) if p1_governance is not None else _load_p1_governance_config(None)
+    p1_1_max_stale = int(gov.get("p1_1_max_staleness_dias", DEFAULT_P1_1_MAX_STALENESS_DIAS))
+    p1_2_max_stale = int(gov.get("p1_2_max_staleness_dias", DEFAULT_P1_2_MAX_STALENESS_DIAS))
+    s_ref_fixado = gov.get("s_ref_fixado_thesis_log")
+    s_ref_ok = bool(s_ref_fixado is not None and str(s_ref_fixado).strip())
+
+    if p1_n_registros < 2 or not ({"P1.1", "P1.2"} <= p1_metrics or len(p1_metrics) >= 2):
         pilares["P1"] = {
             "pilar_id": "P1",
             "estado": "INCOMPLETO",
@@ -1054,8 +1118,9 @@ def _evaluate_pilares(
             "detalhes": {
                 "nome": "Fronteira Tecnológica (Capacidade & Custo de Inferência)",
                 "kpis_obrigatorios": ["P1.1", "P1.2"],
-                "kpis_encontrados": sorted(p1_metrics),
-                "n_registros": len(p1_entries),
+                "kpis_encontrados": p1_kpis_encontrados,
+                "n_registros": p1_n_registros,
+                "s_ref_fixado_thesis_log": s_ref_fixado,
                 "motivo": "Benchmarks P1 (P1.1 METR/Epoch, P1.2 preço de inferência, P1.3 custo agêntico) ausentes em manual_inputs.yaml.",
                 "inputs_faltantes": ["p1_benchmarks (P1.1, P1.2, P1.3)"],
             },
@@ -1065,8 +1130,10 @@ def _evaluate_pilares(
         by_m: dict[str, list[dict[str, Any]]] = {}
         for e in p1_entries:
             by_m.setdefault(str(e["metrica"]).upper(), []).append(e)
-        p11_vals = [float(x["valor"]) for x in sorted(by_m.get("P1.1", []), key=lambda r: str(r["periodo"]))]
-        p12_vals = [float(x["valor"]) for x in sorted(by_m.get("P1.2", []), key=lambda r: str(r["periodo"]))]
+        p11_rows = sorted(by_m.get("P1.1", []), key=lambda r: str(r["periodo"]))
+        p12_rows = sorted(by_m.get("P1.2", []), key=lambda r: str(r["periodo"]))
+        p11_vals = [float(x["valor"]) for x in p11_rows]
+        p12_vals = [float(x["valor"]) for x in p12_rows]
         if len(p11_vals) < 2 or len(p12_vals) < 2:
             pilares["P1"] = {
                 "pilar_id": "P1",
@@ -1074,6 +1141,10 @@ def _evaluate_pilares(
                 "cobertura_ok": 0,
                 "detalhes": {
                     "nome": "Fronteira Tecnológica (Capacidade & Custo de Inferência)",
+                    "kpis_obrigatorios": ["P1.1", "P1.2"],
+                    "kpis_encontrados": p1_kpis_encontrados,
+                    "n_registros": p1_n_registros,
+                    "s_ref_fixado_thesis_log": s_ref_fixado,
                     "motivo": "Menos de 2 observações em P1.1 ou P1.2 para avaliar direção.",
                     "inputs_faltantes": ["p1_benchmarks (>= 2 observações em P1.1 e P1.2)"],
                 },
@@ -1081,19 +1152,73 @@ def _evaluate_pilares(
         else:
             h_up = p11_vals[-1] > p11_vals[-2]
             price_down = p12_vals[-1] < p12_vals[-2]
-            estado_p1 = "VERDE" if (h_up and price_down) else ("AMARELO" if (h_up or price_down) else "VERMELHO")
-            pilares["P1"] = {
-                "pilar_id": "P1",
-                "estado": estado_p1,
-                "cobertura_ok": 1,
-                "detalhes": {
-                    "nome": "Fronteira Tecnológica (Capacidade & Custo de Inferência)",
-                    "p1_1_subindo": h_up,
-                    "p1_2_caindo": price_down,
-                    "motivo": f"P1 {estado_p1}: horizonte {'em alta' if h_up else 'estagnado'} e preço inferência {'em queda' if price_down else 'sem queda'}.",
-                    "inputs_faltantes": [],
-                },
+            ref_dt = date.fromisoformat(str(data_ref)[:10])
+            p11_pubs = [str(x["data_publicacao"])[:10] for x in p11_rows if x.get("data_publicacao")]
+            p12_pubs = [str(x["data_publicacao"])[:10] for x in p12_rows if x.get("data_publicacao")]
+            p11_last_pub = max(p11_pubs) if p11_pubs else None
+            p12_last_pub = max(p12_pubs) if p12_pubs else None
+            p11_age = (ref_dt - date.fromisoformat(p11_last_pub)).days if p11_last_pub else None
+            p12_age = (ref_dt - date.fromisoformat(p12_last_pub)).days if p12_last_pub else None
+
+            gov_reasons: list[str] = []
+            gov_missing: list[str] = []
+            if p11_age is None or p11_age > p1_1_max_stale:
+                age_txt = f"{p11_age} dias" if p11_age is not None else "data_publicacao ausente"
+                gov_reasons.append(
+                    f"P1.1 obsoleto (defasagem {age_txt} > limite {p1_1_max_stale} dias; última publicação {p11_last_pub or 'N/A'})"
+                )
+                gov_missing.append(f"p1_benchmarks (atualizar P1.1: defasagem {age_txt} > {p1_1_max_stale}d)")
+            if p12_age is None or p12_age > p1_2_max_stale:
+                age_txt = f"{p12_age} dias" if p12_age is not None else "data_publicacao ausente"
+                gov_reasons.append(
+                    f"P1.2 obsoleto (defasagem {age_txt} > limite {p1_2_max_stale} dias; última publicação {p12_last_pub or 'N/A'})"
+                )
+                gov_missing.append(f"p1_benchmarks (atualizar P1.2: defasagem {age_txt} > {p1_2_max_stale}d)")
+            if not s_ref_ok:
+                gov_reasons.append(
+                    "S_ref de P1.2 não fixado (s_ref_fixado_thesis_log=null em config/limiares.yaml / thesis_log.md)"
+                )
+                gov_missing.append("config/limiares.yaml + thesis_log.md (fixar s_ref_fixado_thesis_log de P1.2)")
+
+            common_p1_det = {
+                "nome": "Fronteira Tecnológica (Capacidade & Custo de Inferência)",
+                "kpis_obrigatorios": ["P1.1", "P1.2"],
+                "kpis_encontrados": p1_kpis_encontrados,
+                "n_registros": p1_n_registros,
+                "p1_1_subindo": h_up,
+                "p1_2_caindo": price_down,
+                "p1_1_ultima_publicacao": p11_last_pub,
+                "p1_1_defasagem_dias": p11_age,
+                "p1_1_max_staleness_dias": p1_1_max_stale,
+                "p1_2_ultima_publicacao": p12_last_pub,
+                "p1_2_defasagem_dias": p12_age,
+                "p1_2_max_staleness_dias": p1_2_max_stale,
+                "s_ref_fixado_thesis_log": s_ref_fixado,
             }
+
+            if gov_reasons:
+                pilares["P1"] = {
+                    "pilar_id": "P1",
+                    "estado": "INCOMPLETO",
+                    "cobertura_ok": 0,
+                    "detalhes": {
+                        **common_p1_det,
+                        "motivo": f"P1 INCOMPLETO: {'; '.join(gov_reasons)}.",
+                        "inputs_faltantes": gov_missing,
+                    },
+                }
+            else:
+                estado_p1 = "VERDE" if (h_up and price_down) else ("AMARELO" if (h_up or price_down) else "VERMELHO")
+                pilares["P1"] = {
+                    "pilar_id": "P1",
+                    "estado": estado_p1,
+                    "cobertura_ok": 1,
+                    "detalhes": {
+                        **common_p1_det,
+                        "motivo": f"P1 {estado_p1}: horizonte {'em alta' if h_up else 'estagnado'} e preço inferência {'em queda' if price_down else 'sem queda'}.",
+                        "inputs_faltantes": [],
+                    },
+                }
 
     # --- P2: Infraestrutura & Gargalos (P2.1 Big4, P2.2 TSMC mensal, P2.3 PPI, P2.4 DIO_TTM) ---
     big4_ref = ctx["p4"]["big4"].get(ref_q) if ref_q else None
@@ -1614,7 +1739,8 @@ def evaluate_and_persist_signals_and_pillars(
     )
     sinais_list = [s1, s2, s3, s4, s5_e, s5_s]
 
-    pilares = _evaluate_pilares(ref_q, ref_iso, ctx, fals_res["condicoes"])
+    p1_gov = _load_p1_governance_config(conn)
+    pilares = _evaluate_pilares(ref_q, ref_iso, ctx, fals_res["condicoes"], p1_governance=p1_gov)
 
     s_ins, s_ign = _persist_signals(
         conn,
