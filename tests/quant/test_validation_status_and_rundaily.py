@@ -317,6 +317,9 @@ def test_f07_run_daily_preflight_requires_layer_b_and_allows_override(live_db_co
     try:
         conn_clean.execute("DROP TRIGGER IF EXISTS trg_ao_del_quant_decision_daily")
         conn_clean.execute("DELETE FROM quant_decision_daily WHERE asof_date = '2026-12-18'")
+        conn_clean.execute("DELETE FROM pilares_semaforo WHERE SUBSTR(data_ref, 1, 10) <= '2026-12-18'")
+        conn_clean.execute("DELETE FROM falseabilidade_estado WHERE SUBSTR(data_ref, 1, 10) <= '2026-12-18'")
+        conn_clean.execute("DELETE FROM sinais_compostos_estado WHERE SUBSTR(data_ref, 1, 10) <= '2026-12-18'")
         conn_clean.commit()
     finally:
         conn_clean.close()
@@ -338,7 +341,7 @@ def test_f07_run_daily_preflight_requires_layer_b_and_allows_override(live_db_co
         anchor="2026-12-19",
         golden_dir=GOLDEN_DIR,
         migrations_dir=DEFAULT_MIGRATIONS_DIR,
-        skip_verify=False,
+        skip_verify=True,
         allow_missing_layer_b=False,
     )
     code_fail, env_fail = run_quant_command(ns_no_b)

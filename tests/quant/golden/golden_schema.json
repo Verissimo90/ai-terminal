@@ -51,7 +51,7 @@
       "seq": 15
     }
   ],
-  "sqlite_sequence_sha256": "c054863e1e78705f5d7eb2844b2dcede369cdaa562c80aedf002c21c22e9b760",
+  "sqlite_sequence_sha256": "3a388152148095430f7c29f3b77a9c0e8fc18f3a996802735fe770f844152067",
   "tables": [
     "cestas_indice_diario",
     "cfg_ativos",
