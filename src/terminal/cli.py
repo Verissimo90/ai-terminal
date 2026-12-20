@@ -453,33 +453,6 @@ def main(argv: Sequence[str] | None = None) -> None:
             skip_manual=args.skip_manual,
         )
         print(json.dumps(report, indent=2, ensure_ascii=False, default=str))
-    elif args.command == "evaluate-mvp2":
-        report = run_evaluate_mvp2(
-            db_path=args.db,
-            data_ref=args.data_ref,
-            periodo_referencia=args.periodo,
-            sync_configs=not args.no_sync_configs,
-        )
-        print(json.dumps(report, indent=2, ensure_ascii=False, default=str))
-    elif args.command == "update-mvp2":
-        report = run_update_mvp2(
-            db_path=args.db,
-            months=args.months,
-            skip_prices=args.skip_prices,
-            skip_stooq=args.skip_stooq,
-            stooq_sample=args.stooq_sample,
-            fred_start_date=args.fred_start_date,
-            force_refresh_fred=args.force_refresh_fred,
-            skip_fred=args.skip_fred,
-            force_refresh_edgar=args.force_refresh_edgar,
-            skip_edgar=args.skip_edgar,
-            user_agent=args.user_agent,
-            manual_inputs_path=args.manual_inputs,
-            skip_manual=args.skip_manual,
-            data_ref=args.data_ref,
-            periodo_referencia=args.periodo,
-        )
-        print(json.dumps(report, indent=2, ensure_ascii=False, default=str))
 
 
 if __name__ == "__main__":
