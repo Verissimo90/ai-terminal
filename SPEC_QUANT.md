@@ -109,7 +109,7 @@ python -m terminal.cli quant <subcomando> [--db data/ai_terminal.db] [--asof YYY
 | `quant snapshot` | `--asof` | 4 payloads, tamanhos | `quant_viz_payload` (UPSERT) |
 | `quant verify` | `--anchor 2026-12-19` | hashes vs golden, contagem de tabelas, hash das migrações, tamanho do DB | nada |
 | `quant status` | — | última data por tabela, KS ativo, versão, tamanho | nada |
-| `quant run-daily` | `--asof` | orquestra: `verify -> factors -> metrics -> regime -> killswitch -> ceiling -> events -> validate -> snapshot` (fail-fast; exit = maior severidade; requer `evaluate-mvp2` atualizado) | todas acima |
+| `quant run-daily` | `--asof [--allow-missing-layer-b]` | orquestra: `verify -> factors -> metrics -> regime -> killswitch -> ceiling -> events -> validate -> snapshot` (fail-fast; exit = maior severidade; exige `evaluate-mvp2 --data-ref D` prévio antes de `ceiling`, salvo `--allow-missing-layer-b`) | todas acima |
 
 ### 2.3 Exit codes
 
@@ -298,7 +298,7 @@ Parâmetros de histerese `(2, 5, 5)` estão em `regime_definitions` e **travados
 
 **Escopo.** Emite apenas faixas qualitativas, com justificativa e condição de invalidação. **Não executa backtest de portfólio. Custos de execução e slippage: fora de escopo, NÃO modelados.** O campo `costs_modeled` é fixo em `0` (CHECK) e a aba exibe aviso.
 
-**Backfill da Camada 3.** O backfill histórico (`in_sample = 1`) roda até `quant_regime_daily` (Camadas 1 e 2). `quant_decision_daily` (Camada 3) só é computada para `asof >= 2026-12-19` ou datas que possuam snapshot explícito de `evaluate-mvp2` no banco. A idade `B_STALE_DAYS` é medida sobre `data_ref` do último `evaluate-mvp2` (não sobre a data do último 10-Q).
+**Backfill da Camada 3 e ordem operacional obrigatória.** O backfill histórico (`in_sample = 1`) roda até `quant_regime_daily` (Camadas 1 e 2). `quant_decision_daily` (Camada 3) só é computada para `asof >= 2026-12-19` ou datas que possuam snapshot explícito de `evaluate-mvp2` no banco. A idade `B_STALE_DAYS` é medida sobre `data_ref` do último `evaluate-mvp2` (não sobre a data do último 10-Q). **Ordem operacional diária obrigatória:** executar sempre `evaluate-mvp2 --data-ref D` **antes** de `quant run-daily --asof D`. Em `quant run-daily`, uma guarda pré-voo antes de `ceiling` verifica a existência de snapshot da Camada B com `data_ref <= D` e aborta (`exit 2`, sem gravar `quant_decision_daily`) caso ausente, salvo uso explícito de `--allow-missing-layer-b` (emergência/testes sintéticos). O comando unitário `quant ceiling --asof D` isolado preserva o contrato da matriz `ceiling_b` (`B2 -> SUSPENSA` quando `b_data_ref IS NULL`).
 
 **Ordem de severidade:** `PLENA > REDUZIDA > DEFENSIVA > SUSPENSA`.
 

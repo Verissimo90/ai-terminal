@@ -1742,6 +1742,7 @@ def _cmd_run_daily(args: argparse.Namespace, *, config_path: Path | None = None)
     asof_date = _validate_iso_date(args.asof, "--asof")
     dry_run = bool(getattr(args, "dry_run", False))
     skip_verify = bool(getattr(args, "skip_verify", False))
+    allow_missing_layer_b = bool(getattr(args, "allow_missing_layer_b", False))
     anchor_date = getattr(args, "anchor", None) or "2026-12-19"
     golden_dir = getattr(args, "golden_dir", None)
     migrations_dir = getattr(args, "migrations_dir", None)
@@ -1767,6 +1768,20 @@ def _cmd_run_daily(args: argparse.Namespace, *, config_path: Path | None = None)
         base.update(overrides)
         return argparse.Namespace(**base)
 
+    def _run_ceiling_preflight() -> dict[str, Any]:
+        if not allow_missing_layer_b:
+            ro_conn = open_ro_connection(args.db)
+            try:
+                layer_b = load_layer_b_snapshot(ro_conn, asof_date)
+            finally:
+                ro_conn.close()
+            if layer_b.b_data_ref is None:
+                raise QuantArgsError(
+                    f"Snapshot Camada B ausente até {asof_date}; rode evaluate-mvp2 --data-ref {asof_date} primeiro",
+                    error_code="LAYER_B_SNAPSHOT_MISSING",
+                )
+        return _cmd_ceiling(_step_ns())
+
     pipeline: list[tuple[str, Callable[[], dict[str, Any]]]] = []
     if not skip_verify:
         pipeline.append(("verify", lambda: _cmd_verify(_step_ns(asof=anchor_date))))
@@ -1776,7 +1791,7 @@ def _cmd_run_daily(args: argparse.Namespace, *, config_path: Path | None = None)
             ("metrics", lambda: _cmd_metrics(_step_ns(), config_path=config_path)),
             ("regime", lambda: _cmd_regime(_step_ns(), config_path=config_path)),
             ("killswitch", lambda: _cmd_killswitch(_step_ns(), config_path=config_path)),
-            ("ceiling", lambda: _cmd_ceiling(_step_ns())),
+            ("ceiling", _run_ceiling_preflight),
             ("events", lambda: _cmd_events(_step_ns(), config_path=config_path)),
             ("validate", lambda: _cmd_validate(_step_ns(), config_path=config_path)),
             ("snapshot", lambda: _cmd_snapshot(_step_ns(), config_path=config_path)),
@@ -2009,6 +2024,12 @@ def register_quant_subparsers(parent_subparsers: Any) -> None:
         dest="skip_verify",
         action="store_true",
         help="Pula etapa verify (uso restrito a fixtures sintéticas sem golden files).",
+    )
+    p_daily.add_argument(
+        "--allow-missing-layer-b",
+        dest="allow_missing_layer_b",
+        action="store_true",
+        help="Permite executar ceiling sem snapshot da Camada B com data_ref <= --asof (emergência/testes sintéticos).",
     )
 
     p_ver = q_sub.add_parser("verify", help="Valida guardas de regressão (a),(b),(c),(e),(f) contra golden files.")

@@ -213,6 +213,8 @@ def test_run_daily_end_to_end_under_60s_idempotent_and_regression_guards(live_db
         golden_dir=GOLDEN_DIR,
         migrations_dir=DEFAULT_MIGRATIONS_DIR,
         skip_verify=False,
+        # live_db_copy pré-regeneração (F-07) só possui Camada B em 2026-12-19 (ausente em <= 2026-12-18)
+        allow_missing_layer_b=True,
     )
 
     t0 = time.perf_counter()
@@ -289,3 +291,118 @@ def test_run_daily_fail_fast_on_prereg_mismatch(live_db_copy: Path) -> None:
     assert code == int(ExitCode.PREREG_MISMATCH)
     assert env["result"]["stopped_at_step"] == "regime"
     assert env["result"]["steps_executed"] == 4  # verify, factors, metrics, regime (parou antes de killswitch..snapshot)
+
+
+def test_f07_run_daily_preflight_requires_layer_b_and_allows_override(live_db_copy: Path, tmp_path: Path) -> None:
+    """F-07: run-daily aborta antes de gravar quant_decision_daily se Camada B <= asof ausente (sem flag);
+    passa com --allow-missing-layer-b ou quando Camada B existe em asof; quant ceiling isolado preserva B2_4.
+    """
+    import shutil
+    import sqlite3
+
+    from terminal.cli import build_parser
+    from terminal.db import get_connection
+    from terminal.engine import evaluate_mvp2_engine
+
+    # Verifica flag no CLI parser
+    parser = build_parser()
+    parsed = parser.parse_args(
+        ["quant", "run-daily", "--asof", "2026-12-18", "--allow-missing-layer-b"]
+    )
+    assert parsed.allow_missing_layer_b is True
+
+    # Limpa a linha pré-existente de 2026-12-18 em quant_decision_daily apenas nesta cópia descartável
+    # (mantendo as demais tabelas intactas; Camada B só existe em 2026-12-19, ausente em <= 2026-12-18)
+    conn_clean = sqlite3.connect(live_db_copy)
+    try:
+        conn_clean.execute("DROP TRIGGER IF EXISTS trg_ao_del_quant_decision_daily")
+        conn_clean.execute("DELETE FROM quant_decision_daily WHERE asof_date = '2026-12-18'")
+        conn_clean.commit()
+    finally:
+        conn_clean.close()
+
+    # Cria cópias irmãs descartáveis para isolar os cenários (override, Camada B presente, ceiling isolado)
+    db_with_b = tmp_path / "copy_with_layer_b.db"
+    db_isolated_ceiling = tmp_path / "copy_isolated_ceiling.db"
+    shutil.copy2(live_db_copy, db_with_b)
+    shutil.copy2(live_db_copy, db_isolated_ceiling)
+
+    # 1. Sem Camada B <= 2026-12-18 e sem flag -> falha limpa ANTES de gravar quant_decision_daily
+    ns_no_b = argparse.Namespace(
+        quant_command="run-daily",
+        db=live_db_copy,
+        asof="2026-12-18",
+        dry_run=False,
+        run_id=None,
+        scope="validated",
+        anchor="2026-12-19",
+        golden_dir=GOLDEN_DIR,
+        migrations_dir=DEFAULT_MIGRATIONS_DIR,
+        skip_verify=False,
+        allow_missing_layer_b=False,
+    )
+    code_fail, env_fail = run_quant_command(ns_no_b)
+    assert code_fail == int(ExitCode.ARGS)
+    assert env_fail["result"]["stopped_at_step"] == "ceiling"
+    assert any(
+        "Snapshot Camada B ausente até 2026-12-18; rode evaluate-mvp2 --data-ref 2026-12-18 primeiro"
+        in str(e.get("detail") or "")
+        for e in env_fail["errors"]
+    )
+    assert "quant_decision_daily" not in env_fail["rows_written"]
+
+    conn_check = sqlite3.connect(live_db_copy)
+    try:
+        cnt_18 = conn_check.execute(
+            "SELECT COUNT(*) FROM quant_decision_daily WHERE asof_date = '2026-12-18'"
+        ).fetchone()[0]
+        assert cnt_18 == 0
+    finally:
+        conn_check.close()
+
+    # 2. Com --allow-missing-layer-b -> exit 0 e idempotente
+    ns_override = argparse.Namespace(**{**vars(ns_no_b), "allow_missing_layer_b": True})
+    code_ov1, env_ov1 = run_quant_command(ns_override)
+    assert code_ov1 == int(ExitCode.OK), f"override falhou: {env_ov1}"
+    code_ov2, env_ov2 = run_quant_command(ns_override)
+    assert code_ov2 == int(ExitCode.OK)
+    assert env_ov2["rows_written"] == {}
+
+    # 3. Com Camada B presente em 2026-12-18 (sem flag) -> exit 0 e idempotente
+    conn_b = get_connection(db_with_b)
+    try:
+        evaluate_mvp2_engine(conn_b, data_ref="2026-12-18")
+    finally:
+        conn_b.close()
+
+    ns_with_b = argparse.Namespace(
+        **{**vars(ns_no_b), "db": db_with_b, "skip_verify": True, "allow_missing_layer_b": False}
+    )
+    code_b1, env_b1 = run_quant_command(ns_with_b)
+    assert code_b1 == int(ExitCode.OK), f"run-daily com Camada B falhou: {env_b1}"
+    code_b2, env_b2 = run_quant_command(ns_with_b)
+    assert code_b2 == int(ExitCode.OK)
+    assert env_b2["rows_written"] == {}
+
+    conn_check = sqlite3.connect(db_with_b)
+    try:
+        row_18 = conn_check.execute(
+            "SELECT b_data_ref, ceiling_b FROM quant_decision_daily WHERE asof_date = '2026-12-18'"
+        ).fetchone()
+        assert row_18 is not None and row_18[0] == "2026-12-18"
+    finally:
+        conn_check.close()
+
+    # 4. Contrato unitário de quant ceiling isolado (B2_4) intacto: sem Camada B <= 2026-12-18 grava SUSPENSA
+    code_ceil, env_ceil = run_quant_command(
+        argparse.Namespace(
+            quant_command="ceiling",
+            db=db_isolated_ceiling,
+            asof="2026-12-18",
+            dry_run=False,
+            run_id=None,
+        )
+    )
+    assert code_ceil == int(ExitCode.OK)
+    assert env_ceil["result"]["ceiling_b"] == "SUSPENSA"
+    assert env_ceil["result"]["b_data_ref"] is None
