@@ -844,6 +844,24 @@ def load_regime_row(
     return dict(row) if row is not None else None
 
 
+def load_regime_dates(
+    conn: sqlite3.Connection,
+    *,
+    regime_version: str,
+    history_scope: str = "VALIDATED",
+) -> set[str]:
+    """Retorna o conjunto de ``asof_date`` já persistidos em ``quant_regime_daily`` para versão/escopo."""
+    rows = conn.execute(
+        """
+        SELECT asof_date
+        FROM quant_regime_daily
+        WHERE regime_version = ? AND history_scope = ?
+        """,
+        (regime_version, history_scope),
+    ).fetchall()
+    return {str(r["asof_date"]) for r in rows}
+
+
 def load_regime_rows_before(
     conn: sqlite3.Connection,
     *,
@@ -852,7 +870,11 @@ def load_regime_rows_before(
     history_scope: str = "VALIDATED",
     limit: int = 1,
 ) -> list[dict[str, Any]]:
-    """Lê as últimas ``limit`` linhas de ``quant_regime_daily`` estritamente anteriores a ``asof_date``."""
+    """Lê as últimas ``limit`` linhas de ``quant_regime_daily`` estritamente anteriores a ``asof_date``.
+
+    Nota: esta consulta não valida contiguidade SPX; chamadores dependentes do pregão
+    imediatamente anterior devem verificar ``asof_date == expected_prev_date`` ou usar ``load_regime_row``.
+    """
     rows = conn.execute(
         """
         SELECT *

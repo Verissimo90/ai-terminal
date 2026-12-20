@@ -368,6 +368,76 @@ def test_ks3_drift_trigger_2_consecutive_days_ac_4b_4(ready_4b_db: dict[str, Any
     _assert_ceiling_suspended_by_ks(db_path, d_asof, "KS3_DRIFT")
 
 
+def test_ks3_drift_calendar_gap_detected_not_silent(ready_4b_db: dict[str, Any], tmp_path: Path) -> None:
+    """F-02: lacuna no calendário SPX em quant_regime_daily (ex.: D-2 e D sem D-1) não gera cálculo
+    silencioso de KS3_DRIFT nem disparo falso sobre datas não adjacentes; sinaliza inconsistência (exit 3).
+    """
+    info = ready_4b_db
+    val_dates = info["validated_dates"]
+    d_m2 = val_dates[-3]
+    d_m1 = val_dates[-2]
+    d_asof = val_dates[-1]
+
+    # Caso A: D-2 e D ambos com VOL_C acima do máximo, porém D-1 ausente (lacuna) -> NÃO calcula drift nem dispara KS3
+    db_breach_gap = tmp_path / "ks3_gap_breach.db"
+    shutil.copy2(info["db_path"], db_breach_gap)
+    conn = get_connection(db_breach_gap)
+    try:
+        conn.execute("DROP TRIGGER IF EXISTS trg_ao_upd_quant_regime_daily")
+        conn.execute("DROP TRIGGER IF EXISTS trg_ao_del_quant_regime_daily")
+        conn.execute(
+            "DELETE FROM quant_regime_daily WHERE asof_date = ? AND history_scope = 'VALIDATED'",
+            (d_m1,),
+        )
+        for d in (d_m2, d_asof):
+            row = conn.execute(
+                "SELECT state_json FROM quant_regime_daily WHERE asof_date = ? AND history_scope = 'VALIDATED'",
+                (d,),
+            ).fetchone()
+            st = json.loads(str(row["state_json"]))
+            st["VOL_C"] = 9.99
+            conn.execute(
+                "UPDATE quant_regime_daily SET state_json = ? WHERE asof_date = ? AND history_scope = 'VALIDATED'",
+                (json.dumps(st, sort_keys=True), d),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    c_ks_a, env_ks_a = run_quant_command(_ns(quant_command="killswitch", db=db_breach_gap, asof=d_asof))
+    assert c_ks_a == int(ExitCode.INCOMPLETO), f"Esperado exit 3 (INCOMPLETO) na lacuna KS3: {env_ks_a}"
+    assert "KS3_DRIFT" not in env_ks_a["result"]["active_triggers"]
+    ks3_a = env_ks_a["result"]["evaluations"]["KS3_DRIFT"]
+    assert ks3_a["condition_true"] is False
+    assert ks3_a["detail"]["gap_detected"] is True
+    assert ks3_a["detail"]["inconsistency"] is True
+    assert ks3_a["detail"]["missing_prev_date"] == d_m1
+    assert ks3_a["detail"]["dates_checked"] == []
+    assert any(w["code"] == "KS3_CALENDAR_GAP" for w in env_ks_a["warnings"])
+
+    # Caso B: D-2 e D com valores normais, D-1 ausente -> também NÃO retorna OK silencioso
+    db_norm_gap = tmp_path / "ks3_gap_normal.db"
+    shutil.copy2(info["db_path"], db_norm_gap)
+    conn = get_connection(db_norm_gap)
+    try:
+        conn.execute("DROP TRIGGER IF EXISTS trg_ao_del_quant_regime_daily")
+        conn.execute(
+            "DELETE FROM quant_regime_daily WHERE asof_date = ? AND history_scope = 'VALIDATED'",
+            (d_m1,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    c_ks_b, env_ks_b = run_quant_command(_ns(quant_command="killswitch", db=db_norm_gap, asof=d_asof))
+    assert c_ks_b == int(ExitCode.INCOMPLETO), f"Esperado exit 3 (INCOMPLETO) na lacuna KS3 normal: {env_ks_b}"
+    ks3_b = env_ks_b["result"]["evaluations"]["KS3_DRIFT"]
+    assert ks3_b["condition_true"] is False
+    assert ks3_b["detail"]["gap_detected"] is True
+    assert ks3_b["detail"]["missing_prev_date"] == d_m1
+    assert any(w["code"] == "KS3_CALENDAR_GAP" for w in env_ks_b["warnings"])
+
+
 def test_ks4_false_alarms_trip_and_blocked_direct_rearm_ac_4b_4(ready_4b_db: dict[str, Any]) -> None:
     """AC-4B-4 (KS4): 3 últimos alarmes E1/E2 fechados INVALIDADO (ignorando INCONCLUSIVO) -> KS4;
     rearme direto bloqueado mesmo após >= 10 pregões sem nova versão/PROMOTE.

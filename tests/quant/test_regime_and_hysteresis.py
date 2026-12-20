@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import argparse
 import itertools
 import math
+import shutil
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 
-from terminal.quant.contracts import REGIME_STATE_VARS
+from terminal.db import DEFAULT_MIGRATIONS_DIR, get_connection
+from terminal.quant.cli_quant import run_quant_command
+from terminal.quant.contracts import REGIME_STATE_VARS, REGIME_VERSION, ExitCode
 from terminal.quant.io.adapters_ro import (
     load_descriptive_calendar,
     load_layer_a_prices,
@@ -417,3 +422,198 @@ def test_state_series_matches_layer1_metrics_exact(synthetic_quant_env: dict[str
         v2 = float(m_sv[m_key])
         assert math.isfinite(v1) and math.isfinite(v2)
         assert abs(v1 - v2) <= 1e-11, f"Divergência em {s_col}: state={v1}, metrics={v2}"
+
+
+def test_regime_contiguity_and_out_of_order_guard_b4_2c(
+    synthetic_quant_env: dict[str, Any], tmp_path: Path
+) -> None:
+    """F-02 (B4_2C_REGIME_OUT_OF_ORDER_CORRUPTION & B3_2B):
+    - Pular D-1 (D-2 -> D), incremental ou via --backfill-from -> exit 2 sem gravar.
+    - Rodar D-1 após D já persistido (incremental e via --backfill-from) -> exit 2 sem gravar.
+    - Reexecução idempotente sobre datas já gravadas -> exit 0 sem gravar.
+    - Retomada contígua D-1 -> D preserva row_sha256 idêntico ao backfill completo (B3_2B).
+    """
+    base_db = synthetic_quant_env["db_path"]
+    val_dates = synthetic_quant_env["validated_dates"]
+    val_start = synthetic_quant_env["validated_start"]
+    d_full = val_dates[-1]
+    # Escolhe D-2, D-1, D com universo elegível estável (antes da fronteira exata 252d de GEV em val_dates[-1])
+    d_m5 = val_dates[-8]
+    d_m2 = val_dates[-5]
+    d_m1 = val_dates[-4]
+    d_asof = val_dates[-3]
+
+    def _ns(**kwargs: object) -> argparse.Namespace:
+        defaults: dict[str, object] = {
+            "db": None,
+            "asof": None,
+            "dry_run": False,
+            "run_id": None,
+            "start": "2021-12-01",
+            "end": None,
+            "tickers": "all",
+            "max_calls": 12,
+            "rebase": False,
+            "scope": "validated",
+            "basket": None,
+            "file": None,
+            "tag": "prereg-v1",
+            "generate": False,
+            "supersedes": None,
+            "notes": None,
+            "backfill_from": None,
+            "rearm": None,
+            "reason": None,
+            "anchor": "2026-12-19",
+            "golden_dir": None,
+            "migrations_dir": DEFAULT_MIGRATIONS_DIR,
+        }
+        defaults.update(kwargs)
+        return argparse.Namespace(**defaults)
+
+    prereg_file = tmp_path / "prereg_f02.json"
+    c_col, _ = run_quant_command(
+        _ns(quant_command="collect", db=base_db, start="2021-12-01", end=d_full, max_calls=12),
+        downloader=synthetic_quant_env["fake_yf"],
+    )
+    assert c_col == int(ExitCode.OK)
+    c_cov, _ = run_quant_command(_ns(quant_command="coverage", db=base_db, asof=d_full))
+    assert c_cov == int(ExitCode.OK)
+    c_pre, env_pre = run_quant_command(
+        _ns(quant_command="preregister", db=base_db, file=prereg_file, tag="prereg-v1", generate=True, asof=d_full)
+    )
+    assert c_pre == int(ExitCode.OK), f"preregister falhou: {env_pre}"
+
+    # Prepara 2 cópias independentes: referência (backfill completo) e teste incremental
+    db_backfill = tmp_path / "db_backfill.db"
+    db_inc = tmp_path / "db_inc.db"
+    shutil.copy2(base_db, db_backfill)
+    shutil.copy2(base_db, db_inc)
+
+    # Referência: backfill completo validated_start -> D
+    c_ref, env_ref = run_quant_command(
+        _ns(quant_command="regime", db=db_backfill, asof=d_asof, backfill_from=val_start, scope="validated")
+    )
+    assert c_ref == int(ExitCode.OK), f"backfill referência falhou: {env_ref}"
+
+    # 1) Backfill até D-2 em db_inc
+    c_up_m2, env_m2 = run_quant_command(
+        _ns(quant_command="regime", db=db_inc, asof=d_m2, backfill_from=val_start, scope="validated")
+    )
+    assert c_up_m2 == int(ExitCode.OK), f"backfill até D-2 falhou: {env_m2}"
+
+    def _fetch_regime_dates(path: Path) -> list[str]:
+        conn = open_ro_connection(path)
+        try:
+            rows = conn.execute(
+                "SELECT asof_date FROM quant_regime_daily WHERE regime_version = ? AND history_scope = 'VALIDATED' ORDER BY asof_date ASC",
+                (REGIME_VERSION,),
+            ).fetchall()
+            return [str(r["asof_date"]) for r in rows]
+        finally:
+            conn.close()
+
+    dates_before_skip = _fetch_regime_dates(db_inc)
+    assert dates_before_skip[-1] == d_m2
+
+    # 2) Pular D-1 (D-2 -> D) incremental -> DEVE falhar com exit 2 sem gravar
+    c_skip_inc, env_skip_inc = run_quant_command(
+        _ns(quant_command="regime", db=db_inc, asof=d_asof, scope="validated")
+    )
+    assert c_skip_inc == int(ExitCode.ARGS), f"Esperado exit 2 ao pular D-1 incremental: {env_skip_inc}"
+    assert env_skip_inc["rows_written"] == {}
+    assert any("--backfill-from" in str(e.get("detail", "")) and d_m1 in str(e.get("detail", "")) for e in env_skip_inc["errors"])
+    assert _fetch_regime_dates(db_inc) == dates_before_skip
+
+    # 3) Pular D-1 via --backfill-from D -> DEVE falhar com exit 2 sem gravar
+    c_skip_bf, env_skip_bf = run_quant_command(
+        _ns(quant_command="regime", db=db_inc, asof=d_asof, backfill_from=d_asof, scope="validated")
+    )
+    assert c_skip_bf == int(ExitCode.ARGS), f"Esperado exit 2 ao pular D-1 via --backfill-from: {env_skip_bf}"
+    assert env_skip_bf["rows_written"] == {}
+    assert _fetch_regime_dates(db_inc) == dates_before_skip
+
+    # 4) Execução retroativa fora de ordem: rodar D-1 após D já persistido (incremental e --backfill-from) -> exit 2 sem gravar
+    db_ooo = tmp_path / "db_ooo.db"
+    shutil.copy2(db_backfill, db_ooo)
+    conn_ooo = get_connection(db_ooo)
+    try:
+        conn_ooo.execute("DROP TRIGGER IF EXISTS trg_ao_del_quant_regime_daily")
+        conn_ooo.execute(
+            "DELETE FROM quant_regime_daily WHERE asof_date = ? AND regime_version = ? AND history_scope = 'VALIDATED'",
+            (d_m1, REGIME_VERSION),
+        )
+        conn_ooo.commit()
+    finally:
+        conn_ooo.close()
+    dates_ooo_before = _fetch_regime_dates(db_ooo)
+    assert d_m1 not in dates_ooo_before and d_asof in dates_ooo_before
+
+    c_ooo_inc, env_ooo_inc = run_quant_command(
+        _ns(quant_command="regime", db=db_ooo, asof=d_m1, scope="validated")
+    )
+    assert c_ooo_inc == int(ExitCode.ARGS), f"Esperado exit 2 em D-1 retroativo incremental: {env_ooo_inc}"
+    assert env_ooo_inc["rows_written"] == {}
+    assert _fetch_regime_dates(db_ooo) == dates_ooo_before
+
+    c_ooo_bf1, env_ooo_bf1 = run_quant_command(
+        _ns(quant_command="regime", db=db_ooo, asof=d_m1, backfill_from=d_m2, scope="validated")
+    )
+    assert c_ooo_bf1 == int(ExitCode.ARGS), f"Esperado exit 2 em D-1 retroativo via --backfill-from: {env_ooo_bf1}"
+    assert env_ooo_bf1["rows_written"] == {}
+    assert _fetch_regime_dates(db_ooo) == dates_ooo_before
+
+    c_ooo_bf2, env_ooo_bf2 = run_quant_command(
+        _ns(quant_command="regime", db=db_ooo, asof=d_asof, backfill_from=d_m1, scope="validated")
+    )
+    assert c_ooo_bf2 == int(ExitCode.ARGS), f"Esperado exit 2 em backfill sobre lacuna retroativa D-1..D: {env_ooo_bf2}"
+    assert env_ooo_bf2["rows_written"] == {}
+    assert _fetch_regime_dates(db_ooo) == dates_ooo_before
+
+    # 5) Reexecuções estritamente idempotentes sobre datas já gravadas continuam permitidas
+    c_idem_last, env_idem_last = run_quant_command(
+        _ns(quant_command="regime", db=db_inc, asof=d_m2, scope="validated")
+    )
+    assert c_idem_last == int(ExitCode.OK), f"Reexecução idempotente em D-2 falhou: {env_idem_last}"
+    assert env_idem_last["rows_written"] == {}
+    assert env_idem_last["rows_skipped_idempotent"] == 1
+
+    c_idem_earlier, env_idem_earlier = run_quant_command(
+        _ns(quant_command="regime", db=db_inc, asof=d_m5, scope="validated")
+    )
+    assert c_idem_earlier == int(ExitCode.OK), f"Reexecução idempotente em data anterior já gravada falhou: {env_idem_earlier}"
+    assert env_idem_earlier["rows_written"] == {}
+    assert env_idem_earlier["rows_skipped_idempotent"] == 1
+
+    # 6) Retomada contígua D-1 -> D preserva hash e estado idênticos ao backfill completo (B3_2B)
+    c_m1, env_m1 = run_quant_command(
+        _ns(quant_command="regime", db=db_inc, asof=d_m1, scope="validated")
+    )
+    assert c_m1 == int(ExitCode.OK), f"Retomada contígua D-1 falhou: {env_m1}"
+    assert env_m1["rows_written"] == {"quant_regime_daily": 1}
+
+    c_d, env_d = run_quant_command(
+        _ns(quant_command="regime", db=db_inc, asof=d_asof, scope="validated")
+    )
+    assert c_d == int(ExitCode.OK), f"Retomada contígua D falhou: {env_d}"
+    assert env_d["rows_written"] == {"quant_regime_daily": 1}
+
+    def _fetch_regime_snapshot(path: Path) -> list[tuple[Any, ...]]:
+        conn = open_ro_connection(path)
+        try:
+            rows = conn.execute(
+                """
+                SELECT asof_date, regime, candidate_regime, regime_status,
+                       pending_candidate, pending_count, regime_since,
+                       positive_confirmation, row_sha256
+                FROM quant_regime_daily
+                WHERE regime_version = ? AND history_scope = 'VALIDATED'
+                ORDER BY asof_date ASC
+                """,
+                (REGIME_VERSION,),
+            ).fetchall()
+            return [tuple(r) for r in rows]
+        finally:
+            conn.close()
+
+    assert _fetch_regime_snapshot(db_inc) == _fetch_regime_snapshot(db_backfill)

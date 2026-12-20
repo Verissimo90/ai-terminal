@@ -65,8 +65,8 @@ from terminal.quant.io.adapters_ro import (
     load_layer_a_prices,
     load_layer_b_snapshot,
     load_quant_raw_prices,
+    load_regime_dates,
     load_regime_row,
-    load_regime_rows_before,
     load_universe_config,
     open_ro_connection,
 )
@@ -869,18 +869,65 @@ def _cmd_regime(args: argparse.Namespace, *, config_path: Path | None = None) ->
 
         # Determina datas alvo por escopo
         target_dates_by_scope: dict[str, list[str]] = {}
+        scope_calendars: dict[str, list[str]] = {}
         union_dates: set[str] = set()
         for sc in scopes:
             if sc == "DESCRIPTIVE":
                 sc_cal = list(calendar)
             else:
                 sc_cal = [d for d in calendar if validated_start is None or d >= validated_start]
+            scope_calendars[sc] = sc_cal
             if backfill_from is not None:
                 sc_targets = [d for d in sc_cal if backfill_from <= d <= asof_date]
             else:
                 sc_targets = [asof_date] if asof_date in set(sc_cal) else []
             target_dates_by_scope[sc] = sc_targets
             union_dates.update(sc_targets)
+
+        # F-02: Validação estritamente fail-closed de contiguidade SPX e proibição de escrita fora de ordem
+        # (executada para todos os escopos antes de qualquer cálculo ou escrita)
+        for sc in scopes:
+            sc_targets = target_dates_by_scope[sc]
+            if not sc_targets:
+                continue
+            sc_cal = scope_calendars[sc]
+            sc_cal_pos = {d: i for i, d in enumerate(sc_cal)}
+            existing_dates = load_regime_dates(
+                writer.conn,
+                regime_version=REGIME_VERSION,
+                history_scope=sc,
+            )
+            first_target = sc_targets[0]
+            first_idx = sc_cal_pos[first_target]
+
+            # 1) Se sc_targets[0] ainda não estiver persistido e idx > 0, exige linha exata em sc_cal[idx - 1]
+            if first_target not in existing_dates and first_idx > 0:
+                expected_prev = sc_cal[first_idx - 1]
+                if expected_prev not in existing_dates:
+                    prior_existing = [d for d in existing_dates if d < first_target and d in sc_cal_pos]
+                    if prior_existing:
+                        last_prior = max(prior_existing)
+                        suggested_from = sc_cal[sc_cal_pos[last_prior] + 1]
+                    else:
+                        suggested_from = sc_cal[0]
+                    raise QuantArgsError(
+                        f"Lacuna de contiguidade SPX em quant_regime_daily ({sc}): "
+                        f"para calcular {first_target}, exige-se linha persistida exatamente no pregão anterior "
+                        f"{expected_prev}. Execute com --backfill-from {suggested_from}."
+                    )
+
+            # 2) Proíbe escrita retroativa fora de ordem: se houver qualquer linha com asof_date > d para d novo
+            new_targets = [d for d in sc_targets if d not in existing_dates]
+            if new_targets and existing_dates:
+                max_existing = max(existing_dates)
+                out_of_order = [d for d in new_targets if max_existing > d]
+                if out_of_order:
+                    raise QuantArgsError(
+                        f"Execução retroativa fora de ordem proibida em quant_regime_daily ({sc}): "
+                        f"já existe linha persistida posterior ({max_existing}) às datas novas "
+                        f"{out_of_order[:5]} (total={len(out_of_order)}). "
+                        f"Apenas reexecuções idempotentes sobre linhas já existentes são permitidas."
+                    )
 
         ordered_union = [d for d in calendar if d in union_dates]
         state_df_all, _ = compute_daily_state_series(
@@ -906,14 +953,19 @@ def _cmd_regime(args: argparse.Namespace, *, config_path: Path | None = None) ->
                 scope_summaries[sc] = {"n_days": 0, "asof_row": None, "regime_counts": {}}
                 continue
 
-            prev_rows = load_regime_rows_before(
-                writer.conn,
-                asof_date=sc_targets[0],
-                regime_version=REGIME_VERSION,
-                history_scope=sc,
-                limit=1,
+            sc_cal = scope_calendars[sc]
+            first_idx = sc_cal.index(sc_targets[0])
+            prev_row = (
+                load_regime_row(
+                    writer.conn,
+                    asof_date=sc_cal[first_idx - 1],
+                    regime_version=REGIME_VERSION,
+                    history_scope=sc,
+                )
+                if first_idx > 0
+                else None
             )
-            init_state = state_from_db_row(prev_rows[0] if prev_rows else None)
+            init_state = state_from_db_row(prev_row)
 
             deploy_map: dict[str, bool] = {}
             if sc == "VALIDATED":
@@ -1099,6 +1151,7 @@ def _cmd_killswitch(args: argparse.Namespace, *, config_path: Path | None = None
         )
 
     codes: list[int] = [int(ExitCode.OK)]
+    warnings: list[dict[str, str]] = []
     errors: list[dict[str, str]] = []
     if not eval_out["prereg_ok"]:
         codes.append(int(ExitCode.PREREG_MISMATCH))
@@ -1110,6 +1163,18 @@ def _cmd_killswitch(args: argparse.Namespace, *, config_path: Path | None = None
         )
     if eval_out["ks_active"]:
         codes.append(int(ExitCode.KILLSWITCH))
+    ks3_detail = eval_out["evaluations"]["KS3_DRIFT"].get("detail", {})
+    if ks3_detail.get("gap_detected"):
+        codes.append(int(ExitCode.INCOMPLETO))
+        warnings.append(
+            {
+                "code": "KS3_CALENDAR_GAP",
+                "detail": (
+                    f"Lacuna no calendário SPX detectada para KS3_DRIFT em {asof_date} "
+                    f"(esperado={ks3_detail.get('expected_dates')}, encontrado={ks3_detail.get('found_dates')})."
+                ),
+            }
+        )
 
     return {
         "asof": asof_date,
@@ -1117,7 +1182,7 @@ def _cmd_killswitch(args: argparse.Namespace, *, config_path: Path | None = None
         "preregistration_sha256": eval_out["preregistration_sha256"],
         "rows_written": eval_out["rows_written"],
         "rows_skipped_idempotent": eval_out["rows_skipped_idempotent"],
-        "warnings": [],
+        "warnings": warnings,
         "errors": errors,
         "result": eval_out,
     }

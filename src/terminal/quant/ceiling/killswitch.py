@@ -37,7 +37,9 @@ from terminal.quant.io.adapters_ro import (
     has_ks4_rearm_authorization,
     load_active_ks_triggers,
     load_closed_alarm_events,
+    load_descriptive_calendar,
     load_ks_state,
+    load_layer_a_calendar,
     load_latest_ks_trip,
     load_regime_rows_up_to,
 )
@@ -170,14 +172,63 @@ def _eval_ks2_on_date(
     )
 
 
+@dataclass(frozen=True)
+class _KS3StateWindow:
+    """Janela de 2 pregões estritamente adjacentes (ou detalhe de lacuna SPX) para KS3_DRIFT."""
+
+    states: list[tuple[str, dict[str, float | None]]]
+    gap_info: dict[str, Any] | None = None
+
+
+def _resolve_spx_expected_window(
+    conn: sqlite3.Connection,
+    *,
+    target_date: str,
+    calendar: Sequence[str] | None,
+) -> list[str] | None:
+    """Retorna os ``KS3_DRIFT_CONSECUTIVE_DAYS`` pregões SPX estritamente adjacentes terminando em ``target_date``."""
+    if calendar is not None:
+        cal_up_to = [str(d) for d in calendar if str(d) <= target_date]
+    else:
+        desc_cal, _ = load_descriptive_calendar(conn, end_date=target_date)
+        cal_up_to = list(desc_cal) if desc_cal else [d for d in load_layer_a_calendar(conn) if d <= target_date]
+
+    if len(cal_up_to) >= KS3_DRIFT_CONSECUTIVE_DAYS and cal_up_to[-1] == target_date:
+        return cal_up_to[-KS3_DRIFT_CONSECUTIVE_DAYS:]
+    return None
+
+
+def _has_layer_a_spx_date(conn: sqlite3.Connection, trade_date: str) -> bool:
+    row = conn.execute(
+        """
+        SELECT 1
+        FROM precos_diarios
+        WHERE ticker = 'SPX'
+          AND data_pregao = ?
+          AND close_bruto IS NOT NULL
+          AND close_bruto > 0
+        LIMIT 1
+        """,
+        (trade_date,),
+    ).fetchone()
+    return row is not None
+
+
 def _extract_state_vars_map_for_date(
     conn: sqlite3.Connection,
     *,
     target_date: str,
     regime_version: str,
     state_df: pd.DataFrame | None,
-) -> list[tuple[str, dict[str, float | None]]]:
-    """Retorna os últimos 2 pregões ``[(date, state_dict), ...]`` até ``target_date``."""
+    calendar: Sequence[str] | None = None,
+) -> _KS3StateWindow:
+    """Retorna os últimos 2 pregões estritamente adjacentes no calendário SPX até ``target_date``.
+
+    Se houver lacuna no histórico persistido em ``quant_regime_daily`` (ex.: ``D-2`` e ``D`` sem ``D-1``),
+    retorna ``gap_info`` preenchido em vez de calcular drift silenciosamente sobre datas não adjacentes.
+    """
+    expected_dates = _resolve_spx_expected_window(conn, target_date=target_date, calendar=calendar)
+
     # Tenta primeiro quant_regime_daily (VALIDATED, depois DESCRIPTIVE) para respeitar registros persistidos
     for scope in ("VALIDATED", "DESCRIPTIVE"):
         rows = load_regime_rows_up_to(
@@ -187,18 +238,67 @@ def _extract_state_vars_map_for_date(
             history_scope=scope,
             limit=KS3_DRIFT_CONSECUTIVE_DAYS,
         )
-        if len(rows) >= KS3_DRIFT_CONSECUTIVE_DAYS and str(rows[-1]["asof_date"]) == target_date:
+        if not rows or str(rows[-1]["asof_date"]) != target_date:
+            continue
+
+        if expected_dates is None:
+            return _KS3StateWindow(states=[], gap_info=None)
+
+        found_dates = [str(r["asof_date"]) for r in rows[-KS3_DRIFT_CONSECUTIVE_DAYS:]]
+        if len(found_dates) >= KS3_DRIFT_CONSECUTIVE_DAYS:
+            if found_dates != expected_dates:
+                return _KS3StateWindow(
+                    states=[],
+                    gap_info={
+                        "source": "quant_regime_daily",
+                        "history_scope": scope,
+                        "expected_dates": expected_dates,
+                        "found_dates": found_dates,
+                        "missing_prev_date": expected_dates[0],
+                    },
+                )
             out: list[tuple[str, dict[str, float | None]]] = []
             for r in rows[-KS3_DRIFT_CONSECUTIVE_DAYS:]:
                 st = json.loads(str(r["state_json"]))
                 out.append((str(r["asof_date"]), st))
-            return out
+            return _KS3StateWindow(states=out, gap_info=None)
 
-    # Fallback para state_df em memória (ex.: antes de gravar quant_regime_daily)
+        # len(rows) == 1 com asof_date == target_date:
+        # Se o pregão imediatamente anterior pertence ao escopo, falta linha -> lacuna!
+        prev_expected = expected_dates[0]
+        if scope == "DESCRIPTIVE" or _has_layer_a_spx_date(conn, prev_expected):
+            return _KS3StateWindow(
+                states=[],
+                gap_info={
+                    "source": "quant_regime_daily",
+                    "history_scope": scope,
+                    "expected_dates": expected_dates,
+                    "found_dates": found_dates,
+                    "missing_prev_date": prev_expected,
+                },
+            )
+
+    # Fallback para state_df em memória (ex.: antes de gravar quant_regime_daily ou 1º dia de VALIDATED)
     if state_df is not None and not state_df.empty:
         sub = state_df.loc[[d for d in state_df.index if str(d) <= target_date]]
         if not sub.empty and str(sub.index[-1]) == target_date:
             tail = sub.tail(KS3_DRIFT_CONSECUTIVE_DAYS)
+            found_dates = [str(dt_raw) for dt_raw in tail.index]
+            if (
+                len(found_dates) >= KS3_DRIFT_CONSECUTIVE_DAYS
+                and expected_dates is not None
+                and found_dates != expected_dates
+            ):
+                return _KS3StateWindow(
+                    states=[],
+                    gap_info={
+                        "source": "state_df",
+                        "history_scope": None,
+                        "expected_dates": expected_dates,
+                        "found_dates": found_dates,
+                        "missing_prev_date": expected_dates[0],
+                    },
+                )
             out = []
             for dt_raw, row in tail.iterrows():
                 st = {
@@ -207,9 +307,9 @@ def _extract_state_vars_map_for_date(
                     if k in row.index
                 }
                 out.append((str(dt_raw), st))
-            return out
+            return _KS3StateWindow(states=out, gap_info=None)
 
-    return []
+    return _KS3StateWindow(states=[], gap_info=None)
 
 
 def _eval_ks3_on_date(
@@ -219,6 +319,7 @@ def _eval_ks3_on_date(
     regime_version: str,
     frozen_params: Mapping[str, float],
     state_df: pd.DataFrame | None = None,
+    calendar: Sequence[str] | None = None,
 ) -> TriggerEvaluation:
     """KS3_DRIFT: VOL_C, CORR_C ou DISP63 > máximo descritivo congelado por 2 pregões consecutivos."""
     max_keys = {
@@ -234,13 +335,36 @@ def _eval_ks3_on_date(
             detail={"target_date": target_date, "missing_max_keys": [k for k in max_keys.values() if k not in frozen_params]},
         )
 
-    window_states = _extract_state_vars_map_for_date(
+    extracted = _extract_state_vars_map_for_date(
         conn,
         target_date=target_date,
         regime_version=regime_version,
         state_df=state_df,
+        calendar=calendar,
     )
     frozen_max = {m: float(frozen_params[pk]) for m, pk in max_keys.items()}
+
+    if extracted.gap_info is not None:
+        return TriggerEvaluation(
+            trigger_code="KS3_DRIFT",
+            condition_true=False,
+            reason="INCONSISTENCIA_LACUNA_CALENDARIO_SPX",
+            detail={
+                "target_date": target_date,
+                "inconsistency": True,
+                "gap_detected": True,
+                "source": extracted.gap_info["source"],
+                "history_scope": extracted.gap_info["history_scope"],
+                "expected_dates": extracted.gap_info["expected_dates"],
+                "found_dates": extracted.gap_info["found_dates"],
+                "missing_prev_date": extracted.gap_info["missing_prev_date"],
+                "dates_checked": [],
+                "frozen_max": frozen_max,
+                "breached_metrics": [],
+            },
+        )
+
+    window_states = extracted.states
 
     if len(window_states) < KS3_DRIFT_CONSECUTIVE_DAYS:
         cur_vals = window_states[-1][1] if window_states else {}
@@ -479,6 +603,7 @@ def evaluate_all_killswitches(
             regime_version=regime_version,
             frozen_params=prereg_report.params,
             state_df=state_df,
+            calendar=calendar,
         ),
         _eval_ks4_on_date(
             writer.conn,
@@ -651,6 +776,7 @@ def attempt_rearm_killswitch(
                 regime_version=regime_version,
                 frozen_params=prereg_report.params,
                 state_df=state_df,
+                calendar=calendar,
             )
         elif trig == "KS4_FALSOS_ALARMES":
             ev = _eval_ks4_on_date(
@@ -670,7 +796,7 @@ def attempt_rearm_killswitch(
         else:
             raise QuantArgsError(f"Gatilho desconhecido: {trig}")
 
-        if ev.condition_true:
+        if ev.condition_true or ev.detail.get("gap_detected"):
             dirty_dates.append(d)
 
     if dirty_dates:
