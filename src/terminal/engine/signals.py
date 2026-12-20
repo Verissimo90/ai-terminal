@@ -1404,21 +1404,21 @@ def _persist_signals(
 
             existing = conn.execute(
                 """
-                SELECT estado, familias_convergentes, persistencia_obs, cobertura_ok,
+                SELECT periodo_referencia, estado, familias_convergentes, persistencia_obs, cobertura_ok,
                        n_amostra, ic_inferior, ic_superior, in_sample, evidencias_json
                 FROM sinais_compostos_estado
                 WHERE sinal_id = ?
                   AND COALESCE(variante, '') = ?
-                  AND periodo_referencia = ?
                   AND COALESCE(data_ref, '') = ?
-                ORDER BY calculado_em DESC, id DESC
+                ORDER BY id DESC
                 LIMIT 1
                 """,
-                (sinal_id, variante, periodo_referencia, data_ref),
+                (sinal_id, variante, data_ref),
             ).fetchone()
 
             if (
                 existing is not None
+                and str(existing["periodo_referencia"]) == periodo_referencia
                 and str(existing["estado"]) == estado
                 and int(existing["familias_convergentes"]) == fam_conv
                 and int(existing["persistencia_obs"]) == pers
@@ -1488,15 +1488,18 @@ def _persist_pilares(
 
             existing = conn.execute(
                 """
-                SELECT estado, cobertura_ok, in_sample, detalhes_json
+                SELECT periodo_referencia, estado, cobertura_ok, in_sample, detalhes_json
                 FROM pilares_semaforo
-                WHERE pilar_id = ? AND periodo_referencia = ? AND data_ref = ?
+                WHERE pilar_id = ? AND data_ref = ?
+                ORDER BY id DESC
+                LIMIT 1
                 """,
-                (pilar_id, periodo_referencia, data_ref),
+                (pilar_id, data_ref),
             ).fetchone()
 
             if (
                 existing is not None
+                and str(existing["periodo_referencia"]) == periodo_referencia
                 and str(existing["estado"]) == estado
                 and int(existing["cobertura_ok"]) == cobertura_ok
                 and int(existing["in_sample"]) == in_sample
@@ -1507,17 +1510,10 @@ def _persist_pilares(
 
             conn.execute(
                 """
-                INSERT INTO pilares_semaforo (
+                INSERT OR REPLACE INTO pilares_semaforo (
                     pilar_id, periodo_referencia, data_ref, estado, cobertura_ok,
                     in_sample, detalhes_json, run_id, calculado_em
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(pilar_id, periodo_referencia, data_ref) DO UPDATE SET
-                    estado = excluded.estado,
-                    cobertura_ok = excluded.cobertura_ok,
-                    in_sample = excluded.in_sample,
-                    detalhes_json = excluded.detalhes_json,
-                    run_id = excluded.run_id,
-                    calculado_em = excluded.calculado_em
                 """,
                 (
                     pilar_id,

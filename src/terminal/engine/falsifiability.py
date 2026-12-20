@@ -761,19 +761,19 @@ def _persist_falsifiability_rows(
 
             existing = conn.execute(
                 """
-                SELECT estado, trimestres_consecutivos, cobertura_ok, in_sample, detalhes_json
+                SELECT periodo_referencia, estado, trimestres_consecutivos, cobertura_ok, in_sample, detalhes_json
                 FROM falseabilidade_estado
                 WHERE condicao_id = ?
-                  AND periodo_referencia = ?
                   AND COALESCE(data_ref, '') = ?
-                ORDER BY calculado_em DESC, id DESC
+                ORDER BY id DESC
                 LIMIT 1
                 """,
-                (cond_id, periodo_referencia, data_ref),
+                (cond_id, data_ref),
             ).fetchone()
 
             if (
                 existing is not None
+                and str(existing["periodo_referencia"]) == periodo_referencia
                 and str(existing["estado"]) == estado
                 and existing["trimestres_consecutivos"] == trim_cons
                 and int(existing["cobertura_ok"]) == cobertura_ok

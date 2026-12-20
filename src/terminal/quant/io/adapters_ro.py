@@ -17,6 +17,7 @@ from typing import Any, Sequence
 import pandas as pd
 
 from terminal.db import PROJECT_ROOT, load_yaml, pit_select_financeiro
+from terminal.read_model import query_layer_b_latest_rows
 from terminal.quant.contracts import (
     B_STALE_DAYS,
     C_MIN_CENTRAL,
@@ -495,108 +496,48 @@ class LayerBSnapshot:
 def load_layer_b_snapshot(conn: sqlite3.Connection, asof_date: str) -> LayerBSnapshot:
     """Lê o snapshot PIT estrito (``data_ref <= asof_date``) mais recente da Camada B.
 
-    Seleciona sempre ``MAX(id)`` de cada ``pilar_id``, ``condicao_id`` e ``(sinal_id, variante)``
-    para o maior ``data_ref <= asof_date``, evitando duplicidade em tabelas append-only.
+    Delega à consulta canônica compartilhada ``query_layer_b_latest_rows`` (``MAX(data_ref) <= asof_date``
+    e ``MAX(id)`` por ``pilar_id``, ``condicao_id`` e ``(sinal_id, variante)``), garantindo paridade
+    100% entre Camada Quant e UI/Scorecard.
     """
-    row_p = conn.execute(
-        "SELECT MAX(data_ref) AS d FROM pilares_semaforo WHERE data_ref IS NOT NULL AND data_ref <= ?",
-        (asof_date,),
-    ).fetchone()
-    row_f = conn.execute(
-        "SELECT MAX(data_ref) AS d FROM falseabilidade_estado WHERE data_ref IS NOT NULL AND data_ref <= ?",
-        (asof_date,),
-    ).fetchone()
-    row_s = conn.execute(
-        "SELECT MAX(data_ref) AS d FROM sinais_compostos_estado WHERE data_ref IS NOT NULL AND data_ref <= ?",
-        (asof_date,),
-    ).fetchone()
-
-    max_ref_p = str(row_p["d"]) if row_p is not None and row_p["d"] is not None else None
-    max_ref_f = str(row_f["d"]) if row_f is not None and row_f["d"] is not None else None
-    max_ref_s = str(row_s["d"]) if row_s is not None and row_s["d"] is not None else None
-
-    candidates_ref = [d for d in (max_ref_p, max_ref_f) if d is not None]
-    b_data_ref = max(candidates_ref) if candidates_ref else None
+    latest = query_layer_b_latest_rows(conn, target_ref=asof_date)
+    b_data_ref: str | None = latest["b_data_ref"]
 
     pilares: dict[str, dict[str, Any]] = {}
+    for r in latest["pilares_rows"]:
+        pid = str(r["pilar_id"]).upper()
+        pilares[pid] = {
+            "id": int(r["id"]),
+            "estado": str(r["estado"]),
+            "cobertura_ok": int(r["cobertura_ok"]),
+            "periodo_referencia": str(r["periodo_referencia"]),
+            "data_ref": str(r["data_ref"])[:10],
+        }
+
     falseabilidade: dict[str, dict[str, Any]] = {}
+    for r in latest["falseabilidade_rows"]:
+        cid = str(r["condicao_id"]).upper()
+        falseabilidade[cid] = {
+            "id": int(r["id"]),
+            "estado": str(r["estado"]),
+            "cobertura_ok": int(r["cobertura_ok"]),
+            "periodo_referencia": str(r["periodo_referencia"]),
+            "data_ref": str(r["data_ref"])[:10],
+        }
+
     signals_mvp2: dict[str, dict[str, Any]] = {}
-
-    if b_data_ref is not None:
-        p_rows = conn.execute(
-            """
-            SELECT p.id, p.pilar_id, p.periodo_referencia, p.data_ref, p.estado, p.cobertura_ok
-            FROM pilares_semaforo p
-            JOIN (
-                SELECT pilar_id, MAX(id) AS max_id
-                FROM pilares_semaforo
-                WHERE data_ref = ?
-                GROUP BY pilar_id
-            ) latest ON p.id = latest.max_id
-            ORDER BY p.pilar_id ASC
-            """,
-            (b_data_ref,),
-        ).fetchall()
-        for r in p_rows:
-            pilares[str(r["pilar_id"])] = {
-                "id": int(r["id"]),
-                "estado": str(r["estado"]),
-                "cobertura_ok": int(r["cobertura_ok"]),
-                "periodo_referencia": str(r["periodo_referencia"]),
-                "data_ref": str(r["data_ref"]),
-            }
-
-        f_rows = conn.execute(
-            """
-            SELECT f.id, f.condicao_id, f.periodo_referencia, f.data_ref, f.estado, f.cobertura_ok
-            FROM falseabilidade_estado f
-            JOIN (
-                SELECT condicao_id, MAX(id) AS max_id
-                FROM falseabilidade_estado
-                WHERE data_ref = ?
-                GROUP BY condicao_id
-            ) latest ON f.id = latest.max_id
-            ORDER BY f.condicao_id ASC
-            """,
-            (b_data_ref,),
-        ).fetchall()
-        for r in f_rows:
-            falseabilidade[str(r["condicao_id"])] = {
-                "id": int(r["id"]),
-                "estado": str(r["estado"]),
-                "cobertura_ok": int(r["cobertura_ok"]),
-                "periodo_referencia": str(r["periodo_referencia"]),
-                "data_ref": str(r["data_ref"]),
-            }
-
-    sig_ref = b_data_ref if (b_data_ref is not None and max_ref_s == b_data_ref) else max_ref_s
-    if sig_ref is not None:
-        s_rows = conn.execute(
-            """
-            SELECT s.id, s.sinal_id, s.variante, s.periodo_referencia, s.data_ref, s.estado, s.cobertura_ok
-            FROM sinais_compostos_estado s
-            JOIN (
-                SELECT sinal_id, COALESCE(variante, '') AS var_key, MAX(id) AS max_id
-                FROM sinais_compostos_estado
-                WHERE data_ref = ?
-                GROUP BY sinal_id, COALESCE(variante, '')
-            ) latest ON s.id = latest.max_id
-            ORDER BY s.sinal_id ASC, COALESCE(s.variante, '') ASC
-            """,
-            (sig_ref,),
-        ).fetchall()
-        for r in s_rows:
-            sid = str(r["sinal_id"])
-            var = str(r["variante"]).strip() if r["variante"] is not None else ""
-            key = f"{sid}_{var}" if var else sid
-            signals_mvp2[key] = {
-                "sinal_id": sid,
-                "variante": var or None,
-                "estado": str(r["estado"]),
-                "cobertura_ok": int(r["cobertura_ok"]),
-                "periodo_referencia": str(r["periodo_referencia"]),
-                "data_ref": str(r["data_ref"]),
-            }
+    for r in latest["sinais_rows"]:
+        sid = str(r["sinal_id"]).upper()
+        var = str(r["variante"]).upper().strip() if r["variante"] is not None else ""
+        key = f"{sid}_{var}" if var else sid
+        signals_mvp2[key] = {
+            "sinal_id": sid,
+            "variante": var or None,
+            "estado": str(r["estado"]),
+            "cobertura_ok": int(r["cobertura_ok"]),
+            "periodo_referencia": str(r["periodo_referencia"]),
+            "data_ref": str(r["data_ref"])[:10],
+        }
 
     if b_data_ref is None:
         return LayerBSnapshot(

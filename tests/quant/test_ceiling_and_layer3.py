@@ -11,12 +11,15 @@ from typing import Any
 import pytest
 
 from terminal.db import apply_migrations, get_connection
+from terminal.engine.falsifiability import _persist_falsifiability_rows
+from terminal.engine.signals import _persist_pilares, _persist_signals
 from terminal.quant.ceiling.layer3 import (
     build_layer3_decision_row,
     evaluate_ceiling_b,
 )
 from terminal.quant.contracts import CEILING_RANK, REGIME_VERSION, SIGNAL_VERSION
 from terminal.quant.io.adapters_ro import LayerBSnapshot, load_layer_b_snapshot
+from terminal.read_model import load_mvp2_scorecard
 
 pytestmark = getattr(pytest.mark, "4B")
 
@@ -316,5 +319,311 @@ def test_decision_schema_checks_costs_and_min_ceiling_ac_4b_6(tmp_path: Path) ->
                 """,
                 (REGIME_VERSION, SIGNAL_VERSION, sha),
             )
+    finally:
+        conn.close()
+
+
+def _make_layer_b_payload(
+    *,
+    pilar_estado: str,
+    fals_estado: str,
+    tese_estado: str,
+    sinal_estado: str,
+    tag: str,
+) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    pilares = {
+        pid: {
+            "estado": pilar_estado,
+            "cobertura_ok": 1 if pilar_estado != "INCOMPLETO" else 0,
+            "detalhes": {"motivo": f"{pid}:{tag}", "inputs_faltantes": []},
+        }
+        for pid in ("P1", "P2", "P3", "P4", "P5", "P6")
+    }
+    fals_rows = [
+        {
+            "condicao_id": fid,
+            "estado": fals_estado,
+            "trimestres_consecutivos": 1 if fals_estado != "NORMAL" else 0,
+            "cobertura_ok": 1 if fals_estado != "INCOMPLETO" else 0,
+            "detalhes": {"motivo": f"{fid}:{tag}", "inputs_faltantes": []},
+        }
+        for fid in ("F1", "F2", "F3", "F4", "F5")
+    ]
+    fals_rows.append(
+        {
+            "condicao_id": "TESE_GERAL",
+            "estado": tese_estado,
+            "trimestres_consecutivos": None,
+            "cobertura_ok": 1 if tese_estado != "INCOMPLETO" else 0,
+            "detalhes": {"motivo": f"TESE:{tag}", "inputs_faltantes": []},
+        }
+    )
+    sig_estado_s5 = "ALERTA" if sinal_estado == "DISPARADO" else sinal_estado
+    signals_list = [
+        {
+            "sinal_id": "S1",
+            "variante": None,
+            "estado": sinal_estado,
+            "cobertura_ok": 1,
+            "familias_convergentes": 2,
+            "persistencia_obs": 3,
+            "n_amostra": None,
+            "ic_inferior": None,
+            "ic_superior": None,
+            "evidencias": {"tag": tag, "inputs_faltantes": []},
+        },
+        {
+            "sinal_id": "S2",
+            "variante": None,
+            "estado": sinal_estado,
+            "cobertura_ok": 1,
+            "familias_convergentes": 2,
+            "persistencia_obs": 2,
+            "n_amostra": None,
+            "ic_inferior": None,
+            "ic_superior": None,
+            "evidencias": {"tag": tag, "inputs_faltantes": []},
+        },
+        {
+            "sinal_id": "S3",
+            "variante": None,
+            "estado": sinal_estado,
+            "cobertura_ok": 1,
+            "familias_convergentes": 1,
+            "persistencia_obs": 1,
+            "n_amostra": None,
+            "ic_inferior": None,
+            "ic_superior": None,
+            "evidencias": {"tag": tag, "inputs_faltantes": []},
+        },
+        {
+            "sinal_id": "S4",
+            "variante": None,
+            "estado": sinal_estado,
+            "cobertura_ok": 1,
+            "familias_convergentes": 1,
+            "persistencia_obs": 1,
+            "n_amostra": None,
+            "ic_inferior": None,
+            "ic_superior": None,
+            "evidencias": {"tag": tag, "inputs_faltantes": []},
+        },
+        {
+            "sinal_id": "S5",
+            "variante": "E",
+            "estado": sig_estado_s5,
+            "cobertura_ok": 1,
+            "familias_convergentes": 1,
+            "persistencia_obs": 1,
+            "n_amostra": 60,
+            "ic_inferior": -0.01,
+            "ic_superior": 0.05,
+            "evidencias": {"tag": tag, "inputs_faltantes": []},
+        },
+        {
+            "sinal_id": "S5",
+            "variante": "S",
+            "estado": sig_estado_s5,
+            "cobertura_ok": 1,
+            "familias_convergentes": 1,
+            "persistencia_obs": 1,
+            "n_amostra": 60,
+            "ic_inferior": -0.02,
+            "ic_superior": 0.04,
+            "evidencias": {"tag": tag, "inputs_faltantes": []},
+        },
+    ]
+    return pilares, fals_rows, signals_list
+
+
+def _assert_readers_parity(
+    conn: sqlite3.Connection,
+    db_path: Path,
+    target_ref: str,
+) -> tuple[LayerBSnapshot, dict[str, Any]]:
+    snap = load_layer_b_snapshot(conn, target_ref)
+    sc = load_mvp2_scorecard(db_path, data_ref=target_ref)
+
+    assert sc["data_ref"] == snap.b_data_ref
+
+    sc_pilares = {p["pilar_id"]: p for p in sc["pilares"]}
+    assert set(sc_pilares.keys()) == set(snap.pilares.keys())
+    for pid, p_snap in snap.pilares.items():
+        p_sc = sc_pilares[pid]
+        assert p_sc["estado"] == p_snap["estado"], f"Divergência pilar {pid}: sc={p_sc} snap={p_snap}"
+        assert p_sc["cobertura_ok"] == p_snap["cobertura_ok"]
+        assert p_sc["periodo_referencia"] == p_snap["periodo_referencia"]
+        assert p_sc["data_ref"] == p_snap["data_ref"]
+
+    sc_fals = {f["condicao_id"]: f for f in sc["falseabilidade"]}
+    if sc["tese_geral"] is not None:
+        sc_fals["TESE_GERAL"] = sc["tese_geral"]
+    assert set(sc_fals.keys()) == set(snap.falseabilidade.keys())
+    for fid, f_snap in snap.falseabilidade.items():
+        f_sc = sc_fals[fid]
+        assert f_sc["estado"] == f_snap["estado"], f"Divergência falseabilidade {fid}: sc={f_sc} snap={f_snap}"
+        assert f_sc["cobertura_ok"] == f_snap["cobertura_ok"]
+        assert f_sc["periodo_referencia"] == f_snap["periodo_referencia"]
+        assert f_sc["data_ref"] == f_snap["data_ref"]
+
+    sc_sinais = {
+        (f"{s['sinal_id']}_{s['variante']}" if s.get("variante") else s["sinal_id"]): s
+        for s in sc["sinais"]
+    }
+    assert set(sc_sinais.keys()) == set(snap.signals_mvp2.keys())
+    for skey, s_snap in snap.signals_mvp2.items():
+        s_sc = sc_sinais[skey]
+        assert s_sc["estado"] == s_snap["estado"], f"Divergência sinal {skey}: sc={s_sc} snap={s_snap}"
+        assert s_sc["cobertura_ok"] == s_snap["cobertura_ok"]
+        assert s_sc["periodo_referencia"] == s_snap["periodo_referencia"]
+        assert s_sc["data_ref"] == s_snap["data_ref"]
+
+    return snap, sc
+
+
+def test_b2_3_append_only_dedup_max_id_scenarios(tmp_path: Path) -> None:
+    """F-03 / B2_3_APPEND_ONLY_DEDUP_MAX_ID: cenários (2026Q4 -> 2026Q3) e (2026Q3 -> 2026Q4 -> 2026Q3) no mesmo data_ref."""
+    data_ref = "2026-12-19"
+
+    # --- Cenário 1: 2026Q4 -> 2026Q3 no mesmo data_ref ---
+    db1 = tmp_path / "b2_3_q4_to_q3.db"
+    conn1 = get_connection(db1)
+    apply_migrations(conn1)
+    try:
+        p_q4, f_q4, s_q4 = _make_layer_b_payload(
+            pilar_estado="VERDE", fals_estado="NORMAL", tese_estado="DE_PE", sinal_estado="ALERTA", tag="run_q4"
+        )
+        p_q3, f_q3, s_q3 = _make_layer_b_payload(
+            pilar_estado="AMARELO", fals_estado="ALERTA", tese_estado="ATRASOU", sinal_estado="NORMAL", tag="run_q3"
+        )
+
+        assert _persist_falsifiability_rows(conn1, f_q4, periodo_referencia="2026Q4", data_ref=data_ref, in_sample=1, run_id=None) == (6, 0)
+        assert _persist_signals(conn1, s_q4, periodo_referencia="2026Q4", data_ref=data_ref, in_sample=1, run_id=None) == (6, 0)
+        assert _persist_pilares(conn1, p_q4, periodo_referencia="2026Q4", data_ref=data_ref, in_sample=1, run_id=None) == (6, 0)
+
+        assert _persist_falsifiability_rows(conn1, f_q3, periodo_referencia="2026Q3", data_ref=data_ref, in_sample=1, run_id=None) == (6, 0)
+        assert _persist_signals(conn1, s_q3, periodo_referencia="2026Q3", data_ref=data_ref, in_sample=1, run_id=None) == (6, 0)
+        assert _persist_pilares(conn1, p_q3, periodo_referencia="2026Q3", data_ref=data_ref, in_sample=1, run_id=None) == (6, 0)
+
+        snap1, sc1 = _assert_readers_parity(conn1, db1, data_ref)
+        assert snap1.tese_geral == "ATRASOU"
+        assert all(v["periodo_referencia"] == "2026Q3" and v["estado"] == "AMARELO" for v in snap1.pilares.values())
+        assert all(v["periodo_referencia"] == "2026Q3" for v in snap1.falseabilidade.values())
+        assert all(v["periodo_referencia"] == "2026Q3" and v["estado"] == "NORMAL" for v in snap1.signals_mvp2.values())
+        assert sc1["periodo_referencia"] == "2026Q3"
+    finally:
+        conn1.close()
+
+    # --- Cenário 2: 2026Q3 -> 2026Q4 -> 2026Q3 no mesmo data_ref ---
+    db2 = tmp_path / "b2_3_q3_q4_q3.db"
+    conn2 = get_connection(db2)
+    apply_migrations(conn2)
+    try:
+        p_q3, f_q3, s_q3 = _make_layer_b_payload(
+            pilar_estado="AMARELO", fals_estado="ALERTA", tese_estado="ATRASOU", sinal_estado="CANDIDATO", tag="state_q3"
+        )
+        p_q4, f_q4, s_q4 = _make_layer_b_payload(
+            pilar_estado="VERDE", fals_estado="NORMAL", tese_estado="DE_PE", sinal_estado="DISPARADO", tag="state_q4"
+        )
+
+        # 1ª execução: 2026Q3
+        assert _persist_falsifiability_rows(conn2, f_q3, periodo_referencia="2026Q3", data_ref=data_ref, in_sample=1, run_id=None) == (6, 0)
+        assert _persist_signals(conn2, s_q3, periodo_referencia="2026Q3", data_ref=data_ref, in_sample=1, run_id=None) == (6, 0)
+        assert _persist_pilares(conn2, p_q3, periodo_referencia="2026Q3", data_ref=data_ref, in_sample=1, run_id=None) == (6, 0)
+
+        # 2ª execução: 2026Q4
+        assert _persist_falsifiability_rows(conn2, f_q4, periodo_referencia="2026Q4", data_ref=data_ref, in_sample=1, run_id=None) == (6, 0)
+        assert _persist_signals(conn2, s_q4, periodo_referencia="2026Q4", data_ref=data_ref, in_sample=1, run_id=None) == (6, 0)
+        assert _persist_pilares(conn2, p_q4, periodo_referencia="2026Q4", data_ref=data_ref, in_sample=1, run_id=None) == (6, 0)
+
+        max_id_p_r2 = int(conn2.execute("SELECT MAX(id) FROM pilares_semaforo").fetchone()[0])
+        max_id_f_r2 = int(conn2.execute("SELECT MAX(id) FROM falseabilidade_estado").fetchone()[0])
+        max_id_s_r2 = int(conn2.execute("SELECT MAX(id) FROM sinais_compostos_estado").fetchone()[0])
+
+        snap_r2, _ = _assert_readers_parity(conn2, db2, data_ref)
+        assert snap_r2.tese_geral == "DE_PE"
+        assert all(v["periodo_referencia"] == "2026Q4" for v in snap_r2.pilares.values())
+
+        # 3ª execução: volta a 2026Q3 com o MESMO payload da 1ª execução -> DEVE gravar novo estado com id > MAX(id) anterior!
+        assert _persist_falsifiability_rows(conn2, f_q3, periodo_referencia="2026Q3", data_ref=data_ref, in_sample=1, run_id=None) == (6, 0)
+        assert _persist_signals(conn2, s_q3, periodo_referencia="2026Q3", data_ref=data_ref, in_sample=1, run_id=None) == (6, 0)
+        assert _persist_pilares(conn2, p_q3, periodo_referencia="2026Q3", data_ref=data_ref, in_sample=1, run_id=None) == (6, 0)
+
+        max_id_p_r3 = int(conn2.execute("SELECT MAX(id) FROM pilares_semaforo").fetchone()[0])
+        max_id_f_r3 = int(conn2.execute("SELECT MAX(id) FROM falseabilidade_estado").fetchone()[0])
+        max_id_s_r3 = int(conn2.execute("SELECT MAX(id) FROM sinais_compostos_estado").fetchone()[0])
+        assert max_id_p_r3 > max_id_p_r2
+        assert max_id_f_r3 > max_id_f_r2
+        assert max_id_s_r3 > max_id_s_r2
+
+        snap_r3, sc_r3 = _assert_readers_parity(conn2, db2, data_ref)
+        assert snap_r3.tese_geral == "ATRASOU"
+        assert all(v["periodo_referencia"] == "2026Q3" and v["estado"] == "AMARELO" for v in snap_r3.pilares.values())
+        assert all(v["periodo_referencia"] == "2026Q3" for v in snap_r3.falseabilidade.values())
+        assert all(v["periodo_referencia"] == "2026Q3" and v["estado"] == "CANDIDATO" for v in snap_r3.signals_mvp2.values())
+        assert sc_r3["periodo_referencia"] == "2026Q3"
+
+        # 4ª execução: repetição imediata do mesmo estado 2026Q3 -> estritamente idempotente (0 inseridos, 6 ignorados)
+        assert _persist_falsifiability_rows(conn2, f_q3, periodo_referencia="2026Q3", data_ref=data_ref, in_sample=1, run_id=None) == (0, 6)
+        assert _persist_signals(conn2, s_q3, periodo_referencia="2026Q3", data_ref=data_ref, in_sample=1, run_id=None) == (0, 6)
+        assert _persist_pilares(conn2, p_q3, periodo_referencia="2026Q3", data_ref=data_ref, in_sample=1, run_id=None) == (0, 6)
+    finally:
+        conn2.close()
+
+
+def test_layer_b_readers_parity_all_keys_and_pit(tmp_path: Path) -> None:
+    """F-03: paridade absoluta entre load_layer_b_snapshot e load_mvp2_scorecard em pilares, falseabilidade e sinais."""
+    db_path = tmp_path / "layer_b_parity.db"
+    conn = get_connection(db_path)
+    apply_migrations(conn)
+    try:
+        # Snapshot 1 em 2026-12-10 (com linhas antigas de calculado_em posterior para garantir que MAX(id) vence)
+        p1, f1, s1 = _make_layer_b_payload(
+            pilar_estado="VERMELHO", fals_estado="ATIVADA", tese_estado="FALHOU", sinal_estado="DISPARADO", tag="d10_v1"
+        )
+        p2, f2, s2 = _make_layer_b_payload(
+            pilar_estado="VERDE", fals_estado="NORMAL", tese_estado="DE_PE", sinal_estado="NORMAL", tag="d10_v2"
+        )
+        _persist_falsifiability_rows(conn, f1, periodo_referencia="2026Q4", data_ref="2026-12-10", in_sample=1, run_id=None)
+        _persist_signals(conn, s1, periodo_referencia="2026Q4", data_ref="2026-12-10", in_sample=1, run_id=None)
+        _persist_pilares(conn, p1, periodo_referencia="2026Q4", data_ref="2026-12-10", in_sample=1, run_id=None)
+
+        # Força calculado_em futuro nos registros mais antigos (id menor) para testar que MAX(id) prevalece
+        conn.execute("UPDATE pilares_semaforo SET calculado_em = '2099-01-01T00:00:00Z'")
+        conn.execute("UPDATE falseabilidade_estado SET calculado_em = '2099-01-01T00:00:00Z'")
+        conn.execute("UPDATE sinais_compostos_estado SET calculado_em = '2099-01-01T00:00:00Z'")
+        conn.commit()
+
+        _persist_falsifiability_rows(conn, f2, periodo_referencia="2026Q3", data_ref="2026-12-10", in_sample=1, run_id=None)
+        _persist_signals(conn, s2, periodo_referencia="2026Q3", data_ref="2026-12-10", in_sample=1, run_id=None)
+        _persist_pilares(conn, p2, periodo_referencia="2026Q3", data_ref="2026-12-10", in_sample=1, run_id=None)
+
+        # Snapshot 2 em 2026-12-18
+        p3, f3, s3 = _make_layer_b_payload(
+            pilar_estado="AMARELO", fals_estado="ALERTA", tese_estado="ATRASOU", sinal_estado="ALERTA", tag="d18"
+        )
+        _persist_falsifiability_rows(conn, f3, periodo_referencia="2026Q3", data_ref="2026-12-18", in_sample=1, run_id=None)
+        _persist_signals(conn, s3, periodo_referencia="2026Q3", data_ref="2026-12-18", in_sample=1, run_id=None)
+        _persist_pilares(conn, p3, periodo_referencia="2026Q3", data_ref="2026-12-18", in_sample=1, run_id=None)
+
+        # 1. Antes do primeiro snapshot -> ambos vazios
+        snap_before, sc_before = _assert_readers_parity(conn, db_path, "2026-12-09")
+        assert snap_before.b_data_ref is None
+        assert sc_before["has_data"] is False
+
+        # 2. Data exata do primeiro snapshot -> ambos leem v2 (MAX(id), ignorando calculado_em=2099 e periodo 2026Q4)
+        snap_10, _ = _assert_readers_parity(conn, db_path, "2026-12-10")
+        assert snap_10.b_data_ref == "2026-12-10"
+        assert snap_10.tese_geral == "DE_PE"
+
+        # 3. Data intermediária (PIT: MAX(data_ref) <= 2026-12-15 -> resolve 2026-12-10)
+        snap_15, _ = _assert_readers_parity(conn, db_path, "2026-12-15")
+        assert snap_15.b_data_ref == "2026-12-10"
+        assert snap_15.tese_geral == "DE_PE"
+
+        # 4. Data posterior ao último snapshot -> resolve 2026-12-18
+        snap_20, _ = _assert_readers_parity(conn, db_path, "2026-12-20")
+        assert snap_20.b_data_ref == "2026-12-18"
+        assert snap_20.tese_geral == "ATRASOU"
     finally:
         conn.close()

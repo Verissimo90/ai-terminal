@@ -686,6 +686,178 @@ def _empty_mvp2_scorecard() -> dict[str, Any]:
     }
 
 
+def query_layer_b_latest_rows(
+    conn: sqlite3.Connection,
+    target_ref: str | None = None,
+) -> dict[str, Any]:
+    """Leitura canônica (DRY) do último snapshot PIT da Camada B por ``MAX(data_ref) <= target_ref`` e ``MAX(id)``.
+
+    Compartilhada por ``read_model.load_mvp2_scorecard`` e ``quant.io.adapters_ro.load_layer_b_snapshot``
+    para garantir paridade 100% em ``pilares_semaforo``, ``falseabilidade_estado`` e ``sinais_compostos_estado``.
+    """
+    has_pilares_tbl = _table_exists(conn, "pilares_semaforo")
+    fals_cols = _table_columns(conn, "falseabilidade_estado")
+    sig_cols = _table_columns(conn, "sinais_compostos_estado")
+
+    has_f_dataref = "data_ref" in fals_cols
+    has_f_detalhes = "detalhes_json" in fals_cols
+    has_s_dataref = "data_ref" in sig_cols
+    has_s_evidencias = "evidencias_json" in sig_cols
+    has_s_persist = "persistencia_obs" in sig_cols
+
+    norm_target = (
+        str(target_ref).strip()[:10]
+        if (target_ref is not None and str(target_ref).strip())
+        else None
+    )
+
+    def _max_ref(table: str) -> str | None:
+        if norm_target is not None:
+            row = conn.execute(
+                f"""
+                SELECT MAX(SUBSTR(data_ref, 1, 10)) AS d
+                FROM {table}
+                WHERE data_ref IS NOT NULL
+                  AND data_ref != ''
+                  AND SUBSTR(data_ref, 1, 10) <= ?
+                """,
+                (norm_target,),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                f"""
+                SELECT MAX(SUBSTR(data_ref, 1, 10)) AS d
+                FROM {table}
+                WHERE data_ref IS NOT NULL
+                  AND data_ref != ''
+                """
+            ).fetchone()
+        return str(row["d"]) if row is not None and row["d"] is not None else None
+
+    max_ref_p = _max_ref("pilares_semaforo") if has_pilares_tbl else None
+    max_ref_f = _max_ref("falseabilidade_estado") if (fals_cols and has_f_dataref) else None
+    max_ref_s = _max_ref("sinais_compostos_estado") if (sig_cols and has_s_dataref) else None
+
+    candidates_ref = [d for d in (max_ref_p, max_ref_f) if d is not None]
+    b_data_ref = max(candidates_ref) if candidates_ref else None
+    sig_ref = b_data_ref if (b_data_ref is not None and max_ref_s == b_data_ref) else max_ref_s
+
+    p_rows: list[sqlite3.Row] = []
+    if has_pilares_tbl and b_data_ref is not None:
+        p_rows = conn.execute(
+            """
+            SELECT p.id, p.pilar_id, p.periodo_referencia, p.data_ref, p.estado,
+                   p.cobertura_ok, p.in_sample, p.detalhes_json, p.calculado_em
+            FROM pilares_semaforo p
+            JOIN (
+                SELECT pilar_id, MAX(id) AS max_id
+                FROM pilares_semaforo
+                WHERE SUBSTR(data_ref, 1, 10) = ?
+                GROUP BY pilar_id
+            ) latest ON p.id = latest.max_id
+            ORDER BY p.pilar_id ASC
+            """,
+            (b_data_ref,),
+        ).fetchall()
+
+    f_rows: list[sqlite3.Row] = []
+    if fals_cols:
+        det_col_expr = (
+            "COALESCE(NULLIF(f.detalhes_json, ''), f.evidencia_json)"
+            if has_f_detalhes
+            else "f.evidencia_json"
+        )
+        dataref_col_expr = "f.data_ref" if has_f_dataref else "NULL AS data_ref"
+        if b_data_ref is not None and has_f_dataref:
+            f_rows = conn.execute(
+                f"""
+                SELECT f.id, f.condicao_id, f.periodo_referencia, {dataref_col_expr}, f.estado,
+                       f.trimestres_consecutivos, f.cobertura_ok, f.in_sample,
+                       {det_col_expr} AS payload_json, f.versao_tese, f.calculado_em
+                FROM falseabilidade_estado f
+                JOIN (
+                    SELECT condicao_id, MAX(id) AS max_id
+                    FROM falseabilidade_estado
+                    WHERE SUBSTR(COALESCE(data_ref, ''), 1, 10) = ?
+                    GROUP BY condicao_id
+                ) latest ON f.id = latest.max_id
+                ORDER BY f.condicao_id ASC
+                """,
+                (b_data_ref,),
+            ).fetchall()
+        elif norm_target is None and b_data_ref is None:
+            f_rows = conn.execute(
+                f"""
+                SELECT f.id, f.condicao_id, f.periodo_referencia, {dataref_col_expr}, f.estado,
+                       f.trimestres_consecutivos, f.cobertura_ok, f.in_sample,
+                       {det_col_expr} AS payload_json, f.versao_tese, f.calculado_em
+                FROM falseabilidade_estado f
+                JOIN (
+                    SELECT condicao_id, MAX(id) AS max_id
+                    FROM falseabilidade_estado
+                    GROUP BY condicao_id
+                ) latest ON f.id = latest.max_id
+                ORDER BY f.condicao_id ASC
+                """
+            ).fetchall()
+
+    s_rows: list[sqlite3.Row] = []
+    if sig_cols:
+        ev_col_expr = (
+            "COALESCE(NULLIF(s.evidencias_json, ''), s.evidencia_json)"
+            if has_s_evidencias
+            else "s.evidencia_json"
+        )
+        pers_col_expr = (
+            "COALESCE(s.persistencia_obs, s.observacoes_persistentes)"
+            if has_s_persist
+            else "s.observacoes_persistentes"
+        )
+        dataref_col_expr = "s.data_ref" if has_s_dataref else "NULL AS data_ref"
+        if sig_ref is not None and has_s_dataref:
+            s_rows = conn.execute(
+                f"""
+                SELECT s.id, s.sinal_id, s.variante, s.periodo_referencia, {dataref_col_expr}, s.estado,
+                       s.familias_convergentes, {pers_col_expr} AS persistencia_obs,
+                       s.cobertura_ok, s.n_amostra, s.ic_inferior, s.ic_superior, s.in_sample,
+                       {ev_col_expr} AS payload_json, s.calculado_em
+                FROM sinais_compostos_estado s
+                JOIN (
+                    SELECT sinal_id, TRIM(COALESCE(variante, '')) AS var_key, MAX(id) AS max_id
+                    FROM sinais_compostos_estado
+                    WHERE SUBSTR(COALESCE(data_ref, ''), 1, 10) = ?
+                    GROUP BY sinal_id, TRIM(COALESCE(variante, ''))
+                ) latest ON s.id = latest.max_id
+                ORDER BY s.sinal_id ASC, TRIM(COALESCE(s.variante, '')) ASC
+                """,
+                (sig_ref,),
+            ).fetchall()
+        elif norm_target is None and sig_ref is None:
+            s_rows = conn.execute(
+                f"""
+                SELECT s.id, s.sinal_id, s.variante, s.periodo_referencia, {dataref_col_expr}, s.estado,
+                       s.familias_convergentes, {pers_col_expr} AS persistencia_obs,
+                       s.cobertura_ok, s.n_amostra, s.ic_inferior, s.ic_superior, s.in_sample,
+                       {ev_col_expr} AS payload_json, s.calculado_em
+                FROM sinais_compostos_estado s
+                JOIN (
+                    SELECT sinal_id, TRIM(COALESCE(variante, '')) AS var_key, MAX(id) AS max_id
+                    FROM sinais_compostos_estado
+                    GROUP BY sinal_id, TRIM(COALESCE(variante, ''))
+                ) latest ON s.id = latest.max_id
+                ORDER BY s.sinal_id ASC, TRIM(COALESCE(s.variante, '')) ASC
+                """
+            ).fetchall()
+
+    return {
+        "b_data_ref": b_data_ref,
+        "sig_ref": sig_ref,
+        "pilares_rows": p_rows,
+        "falseabilidade_rows": f_rows,
+        "sinais_rows": s_rows,
+    }
+
+
 def load_mvp2_scorecard(
     db_path: Path | str = DEFAULT_DB_PATH,
     data_ref: str | None = None,
@@ -724,177 +896,83 @@ def load_mvp2_scorecard(
                 refs_set.add(str(r["data_ref"])[:10])
 
         available_refs = sorted(refs_set, reverse=True)
-        selected_ref: str | None
-        if data_ref is not None and str(data_ref).strip():
-            selected_ref = str(data_ref).strip()[:10]
-        else:
-            selected_ref = available_refs[0] if available_refs else None
+        selected_ref = (
+            str(data_ref).strip()[:10]
+            if (data_ref is not None and str(data_ref).strip())
+            else None
+        )
+
+        # Leitura canônica compartilhada (MAX(data_ref) <= target_ref e MAX(id) por chave)
+        latest = query_layer_b_latest_rows(conn, target_ref=selected_ref)
 
         # 1. Semáforos dos 6 Pilares (P1..P6)
         pilares_by_id: dict[str, dict[str, Any]] = {}
-        if has_pilares_tbl:
-            if selected_ref is not None:
-                p_rows = conn.execute(
-                    """
-                    SELECT pilar_id, periodo_referencia, data_ref, estado, cobertura_ok,
-                           in_sample, detalhes_json, calculado_em, id
-                    FROM pilares_semaforo
-                    WHERE SUBSTR(data_ref, 1, 10) = ?
-                    ORDER BY periodo_referencia DESC, calculado_em DESC, id DESC
-                    """,
-                    (selected_ref,),
-                ).fetchall()
-            else:
-                p_rows = conn.execute(
-                    """
-                    SELECT pilar_id, periodo_referencia, data_ref, estado, cobertura_ok,
-                           in_sample, detalhes_json, calculado_em, id
-                    FROM pilares_semaforo
-                    ORDER BY data_ref DESC, periodo_referencia DESC, calculado_em DESC, id DESC
-                    """
-                ).fetchall()
-            for r in p_rows:
-                pid = str(r["pilar_id"]).upper()
-                if pid in pilares_by_id:
-                    continue
-                det = _safe_json_loads(r["detalhes_json"])
-                missing_list = [str(x) for x in (det.get("inputs_faltantes") or [])]
-                pilares_by_id[pid] = {
-                    "pilar_id": pid,
-                    "periodo_referencia": str(r["periodo_referencia"]),
-                    "data_ref": str(r["data_ref"])[:10] if r["data_ref"] else None,
-                    "estado": str(r["estado"]),
-                    "cobertura_ok": int(r["cobertura_ok"]),
-                    "in_sample": int(r["in_sample"]),
-                    "detalhes": det,
-                    "inputs_faltantes": missing_list,
-                    "calculado_em": str(r["calculado_em"]) if r["calculado_em"] else None,
-                }
+        for r in latest["pilares_rows"]:
+            pid = str(r["pilar_id"]).upper()
+            det = _safe_json_loads(r["detalhes_json"])
+            missing_list = [str(x) for x in (det.get("inputs_faltantes") or [])]
+            pilares_by_id[pid] = {
+                "pilar_id": pid,
+                "periodo_referencia": str(r["periodo_referencia"]),
+                "data_ref": str(r["data_ref"])[:10] if r["data_ref"] else None,
+                "estado": str(r["estado"]),
+                "cobertura_ok": int(r["cobertura_ok"]),
+                "in_sample": int(r["in_sample"]),
+                "detalhes": det,
+                "inputs_faltantes": missing_list,
+                "calculado_em": str(r["calculado_em"]) if r["calculado_em"] else None,
+            }
 
         # 2. Falseabilidade (F1..F5 + TESE_GERAL)
         fals_by_id: dict[str, dict[str, Any]] = {}
-        if fals_cols:
-            has_f_dataref = "data_ref" in fals_cols
-            has_f_detalhes = "detalhes_json" in fals_cols
-            det_col_expr = "COALESCE(NULLIF(detalhes_json, ''), evidencia_json)" if has_f_detalhes else "evidencia_json"
-            dataref_col_expr = "data_ref" if has_f_dataref else "NULL AS data_ref"
-
-            if selected_ref is not None and has_f_dataref:
-                f_rows = conn.execute(
-                    f"""
-                    SELECT condicao_id, periodo_referencia, {dataref_col_expr}, estado,
-                           trimestres_consecutivos, cobertura_ok, in_sample,
-                           {det_col_expr} AS payload_json, versao_tese, calculado_em, id
-                    FROM falseabilidade_estado
-                    WHERE SUBSTR(COALESCE(data_ref, ''), 1, 10) = ?
-                    ORDER BY periodo_referencia DESC, calculado_em DESC, id DESC
-                    """,
-                    (selected_ref,),
-                ).fetchall()
-            else:
-                f_rows = conn.execute(
-                    f"""
-                    SELECT condicao_id, periodo_referencia, {dataref_col_expr}, estado,
-                           trimestres_consecutivos, cobertura_ok, in_sample,
-                           {det_col_expr} AS payload_json, versao_tese, calculado_em, id
-                    FROM falseabilidade_estado
-                    ORDER BY periodo_referencia DESC, calculado_em DESC, id DESC
-                    """
-                ).fetchall()
-
-            for r in f_rows:
-                cid = str(r["condicao_id"]).upper()
-                if cid in fals_by_id:
-                    continue
-                det = _safe_json_loads(r["payload_json"])
-                missing_list = [str(x) for x in (det.get("inputs_faltantes") or [])]
-                fals_by_id[cid] = {
-                    "condicao_id": cid,
-                    "periodo_referencia": str(r["periodo_referencia"]),
-                    "data_ref": str(r["data_ref"])[:10] if r["data_ref"] else None,
-                    "estado": str(r["estado"]),
-                    "trimestres_consecutivos": (
-                        int(r["trimestres_consecutivos"])
-                        if r["trimestres_consecutivos"] is not None
-                        else None
-                    ),
-                    "cobertura_ok": int(r["cobertura_ok"]),
-                    "in_sample": int(r["in_sample"]),
-                    "detalhes": det,
-                    "inputs_faltantes": missing_list,
-                    "versao_tese": str(r["versao_tese"]) if r["versao_tese"] else "thesis-v1",
-                    "calculado_em": str(r["calculado_em"]) if r["calculado_em"] else None,
-                }
+        for r in latest["falseabilidade_rows"]:
+            cid = str(r["condicao_id"]).upper()
+            det = _safe_json_loads(r["payload_json"])
+            missing_list = [str(x) for x in (det.get("inputs_faltantes") or [])]
+            fals_by_id[cid] = {
+                "condicao_id": cid,
+                "periodo_referencia": str(r["periodo_referencia"]),
+                "data_ref": str(r["data_ref"])[:10] if r["data_ref"] else None,
+                "estado": str(r["estado"]),
+                "trimestres_consecutivos": (
+                    int(r["trimestres_consecutivos"])
+                    if r["trimestres_consecutivos"] is not None
+                    else None
+                ),
+                "cobertura_ok": int(r["cobertura_ok"]),
+                "in_sample": int(r["in_sample"]),
+                "detalhes": det,
+                "inputs_faltantes": missing_list,
+                "versao_tese": str(r["versao_tese"]) if r["versao_tese"] else "thesis-v1",
+                "calculado_em": str(r["calculado_em"]) if r["calculado_em"] else None,
+            }
 
         # 3. Sinais Compostos (S1..S5, incluindo S5-E e S5-S)
         sinais_by_code: dict[str, dict[str, Any]] = {}
-        if sig_cols:
-            has_s_dataref = "data_ref" in sig_cols
-            has_s_evidencias = "evidencias_json" in sig_cols
-            has_s_persist = "persistencia_obs" in sig_cols
-            ev_col_expr = (
-                "COALESCE(NULLIF(evidencias_json, ''), evidencia_json)"
-                if has_s_evidencias
-                else "evidencia_json"
-            )
-            pers_col_expr = (
-                "COALESCE(persistencia_obs, observacoes_persistentes)"
-                if has_s_persist
-                else "observacoes_persistentes"
-            )
-            dataref_col_expr = "data_ref" if has_s_dataref else "NULL AS data_ref"
-
-            if selected_ref is not None and has_s_dataref:
-                s_rows = conn.execute(
-                    f"""
-                    SELECT sinal_id, variante, periodo_referencia, {dataref_col_expr}, estado,
-                           familias_convergentes, {pers_col_expr} AS persistencia_obs,
-                           cobertura_ok, n_amostra, ic_inferior, ic_superior, in_sample,
-                           {ev_col_expr} AS payload_json, calculado_em, id
-                    FROM sinais_compostos_estado
-                    WHERE SUBSTR(COALESCE(data_ref, ''), 1, 10) = ?
-                    ORDER BY periodo_referencia DESC, calculado_em DESC, id DESC
-                    """,
-                    (selected_ref,),
-                ).fetchall()
-            else:
-                s_rows = conn.execute(
-                    f"""
-                    SELECT sinal_id, variante, periodo_referencia, {dataref_col_expr}, estado,
-                           familias_convergentes, {pers_col_expr} AS persistencia_obs,
-                           cobertura_ok, n_amostra, ic_inferior, ic_superior, in_sample,
-                           {ev_col_expr} AS payload_json, calculado_em, id
-                    FROM sinais_compostos_estado
-                    ORDER BY periodo_referencia DESC, calculado_em DESC, id DESC
-                    """
-                ).fetchall()
-
-            for r in s_rows:
-                sid = str(r["sinal_id"]).upper()
-                var = str(r["variante"]).upper().strip() if r["variante"] else ""
-                code = f"{sid}-{var}" if var else sid
-                if code in sinais_by_code:
-                    continue
-                ev = _safe_json_loads(r["payload_json"])
-                missing_list = [str(x) for x in (ev.get("inputs_faltantes") or [])]
-                sinais_by_code[code] = {
-                    "sinal_id": sid,
-                    "variante": var or None,
-                    "codigo": code,
-                    "periodo_referencia": str(r["periodo_referencia"]),
-                    "data_ref": str(r["data_ref"])[:10] if r["data_ref"] else None,
-                    "estado": str(r["estado"]),
-                    "familias_convergentes": int(r["familias_convergentes"] or 0),
-                    "persistencia_obs": int(r["persistencia_obs"] or 0),
-                    "cobertura_ok": int(r["cobertura_ok"]),
-                    "n_amostra": int(r["n_amostra"]) if r["n_amostra"] is not None else None,
-                    "ic_inferior": float(r["ic_inferior"]) if r["ic_inferior"] is not None else None,
-                    "ic_superior": float(r["ic_superior"]) if r["ic_superior"] is not None else None,
-                    "in_sample": int(r["in_sample"]),
-                    "evidencias": ev,
-                    "inputs_faltantes": missing_list,
-                    "calculado_em": str(r["calculado_em"]) if r["calculado_em"] else None,
-                }
+        for r in latest["sinais_rows"]:
+            sid = str(r["sinal_id"]).upper()
+            var = str(r["variante"]).upper().strip() if r["variante"] else ""
+            code = f"{sid}-{var}" if var else sid
+            ev = _safe_json_loads(r["payload_json"])
+            missing_list = [str(x) for x in (ev.get("inputs_faltantes") or [])]
+            sinais_by_code[code] = {
+                "sinal_id": sid,
+                "variante": var or None,
+                "codigo": code,
+                "periodo_referencia": str(r["periodo_referencia"]),
+                "data_ref": str(r["data_ref"])[:10] if r["data_ref"] else None,
+                "estado": str(r["estado"]),
+                "familias_convergentes": int(r["familias_convergentes"] or 0),
+                "persistencia_obs": int(r["persistencia_obs"] or 0),
+                "cobertura_ok": int(r["cobertura_ok"]),
+                "n_amostra": int(r["n_amostra"]) if r["n_amostra"] is not None else None,
+                "ic_inferior": float(r["ic_inferior"]) if r["ic_inferior"] is not None else None,
+                "ic_superior": float(r["ic_superior"]) if r["ic_superior"] is not None else None,
+                "in_sample": int(r["in_sample"]),
+                "evidencias": ev,
+                "inputs_faltantes": missing_list,
+                "calculado_em": str(r["calculado_em"]) if r["calculado_em"] else None,
+            }
 
         pilares_list = [pilares_by_id[p] for p in _PILAR_ORDER if p in pilares_by_id]
         fals_list = [fals_by_id[f] for f in _FALS_ORDER if f in fals_by_id]
@@ -911,7 +989,7 @@ def load_mvp2_scorecard(
             return empty
 
         sample_record = tese_geral or (fals_list[0] if fals_list else (pilares_list[0] if pilares_list else sinais_list[0]))
-        resolved_ref = selected_ref or sample_record.get("data_ref")
+        resolved_ref = latest["b_data_ref"] or latest["sig_ref"] or sample_record.get("data_ref")
         resolved_periodo = sample_record.get("periodo_referencia")
         in_sample_flag = int(sample_record.get("in_sample", 1))
         if resolved_ref and sample_record.get("in_sample") is None:
@@ -1030,7 +1108,7 @@ def load_mvp2_series(db_path: Path | str = DEFAULT_DB_PATH) -> dict[str, pd.Data
                     'P2.4', 'P2.4_YOY', 'P4.4', 'PPI_TRANSFORMADORES_YoY',
                     'SHARE_JUSANTE', 'P3.2_G_YOY', 'P3.2'
                 )
-                ORDER BY calculado_em DESC, id DESC
+                ORDER BY id DESC
                 """
             ).fetchall()
             kpi_latest = _dedup_latest_kpi_rows(kpi_rows)

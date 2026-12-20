@@ -612,3 +612,35 @@ def test_streamlit_apptest_smoke_all_5_tabs_under_3s(monkeypatch: pytest.MonkeyP
     md_tab5 = "\n".join(m.value for m in at.markdown)
     assert "Resumo executivo do Motor MVP 2" in md_tab5
     assert "TESE_GERAL" in md_tab5
+
+
+def test_kpi_valores_dedup_orders_by_id_desc_over_calculado_em(tmp_path: Path) -> None:
+    """F-03: load_mvp2_series deve deduplicar kpi_valores por id DESC (MAX(id)), ignorando calculado_em."""
+    db_path = _create_temp_migrated_db(tmp_path, "kpi_id_desc.db")
+    conn = sqlite3.connect(db_path)
+    try:
+        # id=1 tem calculado_em futuro, mas id=2 é a inserção append-only mais recente -> id=2 deve vencer
+        conn.execute(
+            """
+            INSERT INTO kpi_valores (
+                kpi_id, entidade, periodo, valor, valor_is_na, classe_dado,
+                cobertura_ok, in_sample, metadados_json, calculado_em
+            ) VALUES ('P2.4', 'NVDA', '2026Q3', 999.0, 0, 'A', 1, 1, '{}', '2026-12-25T12:00:00Z')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO kpi_valores (
+                kpi_id, entidade, periodo, valor, valor_is_na, classe_dado,
+                cobertura_ok, in_sample, metadados_json, calculado_em
+            ) VALUES ('P2.4', 'NVDA', '2026Q3', 111.5, 0, 'A', 1, 1, '{}', '2026-12-19T08:00:00Z')
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    series = load_mvp2_series(db_path)
+    dio_df = series["dio"]
+    assert len(dio_df) == 1
+    assert float(dio_df.iloc[0]["dio_ttm"]) == pytest.approx(111.5)
