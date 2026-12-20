@@ -1,0 +1,138 @@
+name: Daily OOS Run
+
+on:
+  schedule:
+    # 22:30 UTC (19:30 BRT fixo; 18:30 EDT = 2h30 pós-fechamento NYSE no verão EUA;
+    # 17:30 EST = 1h30 pós-fechamento no inverno EUA; cron do GitHub Actions roda sempre em UTC).
+    - cron: "30 22 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      asof:
+        description: "Data de referência manual YYYY-MM-DD (opcional; vazio usa último pregão SPX)"
+        required: false
+        type: string
+        default: ""
+      dry_run:
+        description: "Executa pipeline sem promover nem enviar novo banco para a release"
+        required: false
+        type: boolean
+        default: false
+      force:
+        description: "Ignora guarda de feriado/fim de semana (nunca sobrescreve asof já avaliado)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ai-terminal-oos-db
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  daily_oos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Download and validate database from release db-latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p data
+          rm -f data/ai_terminal.db data/ai_terminal.db.gz data/ai_terminal_prev.db.gz
+
+          if ! gh release view db-latest >/dev/null 2>&1; then
+            echo "::error::Release 'db-latest' não existe. Suba a carga inicial 'ai_terminal.db.gz' antes de executar este workflow." >&2
+            exit 1
+          fi
+
+          gh release download db-latest -p ai_terminal.db.gz --dir data/
+          test -s data/ai_terminal.db.gz
+          gzip -t data/ai_terminal.db.gz
+
+          cp data/ai_terminal.db.gz data/ai_terminal_prev.db.gz
+          gzip -dc data/ai_terminal.db.gz > data/ai_terminal.db
+
+          python -c "
+          import sqlite3, sys
+          conn = sqlite3.connect('file:data/ai_terminal.db?mode=ro', uri=True)
+          try:
+              rows = [str(r[0]) for r in conn.execute('PRAGMA integrity_check').fetchall()]
+          finally:
+              conn.close()
+          if rows != ['ok']:
+              print(f'PRAGMA integrity_check falhou: {rows}', file=sys.stderr)
+              sys.exit(1)
+          print('PRAGMA integrity_check: ok')
+          "
+
+      - name: Run OOS daily pipeline
+        id: run_oos
+        env:
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+          SEC_EDGAR_USER_AGENT: ${{ secrets.SEC_EDGAR_USER_AGENT }}
+          INPUT_ASOF: ${{ inputs.asof }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          # Orquestra atomicamente: prices -> update-mvp2-data -> evaluate-mvp2 -> quant run-daily --skip-verify
+          ARGS=(--db data/ai_terminal.db --summary-file "$GITHUB_STEP_SUMMARY")
+          if [[ -n "${INPUT_ASOF:-}" ]]; then
+            ARGS+=(--asof "$INPUT_ASOF")
+          fi
+          if [[ "${INPUT_DRY_RUN:-false}" == "true" ]]; then
+            ARGS+=(--dry-run)
+          fi
+          if [[ "${INPUT_FORCE:-false}" == "true" ]]; then
+            ARGS+=(--force)
+          fi
+
+          set +e
+          python scripts/run_oos_daily.py "${ARGS[@]}" > runner_output.json
+          RC=$?
+          set -e
+
+          if [[ "$RC" -ne 0 ]]; then
+            echo "=== runner_output.json (exit=${RC}) ===" >&2
+            cat runner_output.json >&2 || true
+            exit "$RC"
+          fi
+
+          STATUS="$(jq -r '.status' runner_output.json)"
+          CHANGED="$(jq -r '.db_changed' runner_output.json)"
+          echo "status=${STATUS}" >> "$GITHUB_OUTPUT"
+          echo "changed=${CHANGED}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload updated database to release db-latest
+        if: ${{ steps.run_oos.outputs.status == 'OK' && steps.run_oos.outputs.changed == 'true' && inputs.dry_run != true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gzip -c data/ai_terminal.db > data/ai_terminal.db.gz
+          gzip -t data/ai_terminal.db.gz
+          gzip -t data/ai_terminal_prev.db.gz
+          gh release upload db-latest data/ai_terminal.db.gz data/ai_terminal_prev.db.gz --clobber
