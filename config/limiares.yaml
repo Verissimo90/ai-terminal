@@ -47,7 +47,7 @@ kpis:
     cadencia: "MENSAL"
     classe: "C"
     pesos_tokens: { input: 0.75, output: 0.25 }
-    s_ref_fixado_thesis_log: null
+    s_ref_fixado_thesis_log: "GPQA Diamond >= 56.0% (Epoch AI)"
     p1_2_max_staleness_dias: 365
     status_calibracao: "PENDENTE_CALIBRACAO"
   P1.3:

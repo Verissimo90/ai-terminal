@@ -1972,6 +1972,26 @@ p1_benchmarks:
   fonte_url: https://epoch.ai/data/charts/llm-inference-price-trends/lowest_price_models_data.csv
   data_publicacao: '2025-02-05'
   observacao: 'Preço blended 3:1 (3*p_in+p_out)/4 em US$/1M tokens a capacidade constante (GPQA Diamond S_ref >= 56,0%, tier Claude-3.5-Sonnet): Gemini 2.0 Flash (score 62.0%).'
+- entidade: EPOCH_AI
+  metrica: P1.2
+  periodo: '2025-08-07'
+  valor: 0.1375
+  classe_dado: C
+  in_sample: true
+  fonte: Epoch AI Benchmarking Hub (gpqa_diamond.csv) + OpenAI API Pricing
+  fonte_url: https://developers.openai.com/api/docs/models/gpt-5-nano
+  data_publicacao: '2025-08-07'
+  observacao: 'Preço blended 3:1 (3*p_in+p_out)/4 = (3*0.05+0.40)/4 = US$ 0.1375/1M tokens a capacidade constante (GPQA Diamond S_ref >= 56,0%, Epoch AI): gpt-5-nano-2025-08-07 (Epoch AI gpqa_diamond.csv: 57.58% low / 67.42% medium / 69.44% high; input US$ 0.05/1M, output US$ 0.40/1M; URLs: https://epoch.ai/data/benchmark_data.zip e https://developers.openai.com/api/docs/models/gpt-5-nano).'
+- entidade: EPOCH_AI
+  metrica: P1.2
+  periodo: '2026-07-27'
+  valor: 0.055
+  classe_dado: C
+  in_sample: true
+  fonte: Epoch AI Benchmarking Hub (gpqa_diamond.csv) + Alibaba Cloud Model Studio Pricing
+  fonte_url: https://www.alibabacloud.com/help/en/model-studio/model-pricing
+  data_publicacao: '2026-07-27'
+  observacao: 'Preço blended 3:1 (3*p_in+p_out)/4 = (3*0.030+0.130)/4 = US$ 0.0550/1M tokens a capacidade constante (GPQA Diamond S_ref >= 56,0%, Epoch AI): qwen3.7-flash (snapshot qwen3.7-flash-2026-07-15, tier 0<Token<=32K International; Epoch AI gpqa_diamond.csv: 82.32% thinking / 80.81% non-thinking; input US$ 0.030/1M, output US$ 0.130/1M; URLs: https://epoch.ai/data/benchmark_data.zip e https://www.alibabacloud.com/help/en/model-studio/model-pricing).'
 - entidade: SWE_BENCH_VERIFIED
   metrica: P1.3
   periodo: 2025Q3

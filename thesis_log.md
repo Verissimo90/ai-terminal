@@ -82,3 +82,4 @@ Configuração canônica em [`config/universo.yaml`](config/universo.yaml):
 | Data | Versão | Tag Git | Resumo |
 |---|---|---|---|
 | `2026-12-18` | `v1.1` | `thesis-v1` (alvo) | Congelamento inicial da tese, universo (9+2+1), FX explícito, condições `F1`–`F5` e regras dos 5 sinais compostos (Etapa 1A + Etapa 1B). |
+| `2026-12-20` | `v1.1.1` | pós-`thesis-v1` (auditoria F-06) | Formalização de `S_ref` de `P1.2` = `GPQA Diamond >= 56.0% (Epoch AI)` em `config/limiares.yaml` (fórmula blended 3:1 `0.75 * p_in + 0.25 * p_out` em US$/1M tokens), manutenção das travas de obsolescência `p1_1_max_staleness_dias = 365` e `p1_2_max_staleness_dias = 365`, e extensão da série `P1.2` em `manual_inputs.yaml` para 2025–2026 com fronteira oficial verificada (`gpt-5-nano-2025-08-07` em `2025-08-07` a US$ 0,1375/1M e `qwen3.7-flash` em `2026-07-27` a US$ 0,0550/1M via Epoch AI `gpqa_diamond.csv` + preços oficiais de API). |

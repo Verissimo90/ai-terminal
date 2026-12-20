@@ -768,7 +768,31 @@ def test_9_p1_governance_staleness_sref_and_ui_n_registros(tmp_path: Path) -> No
         )
         conn.commit()
 
-        # 1. Com P1.2 em 681/682 dias (2025-02-05 vs 2026-12-18/19) e s_ref_fixado_thesis_log=null -> P1 INCOMPLETO
+        # 0. Verifica que config/limiares.yaml real já carrega S_ref fixado e trava de 365d,
+        #    e que P1.2 obsoleto (>365d) bloqueia P1 mesmo com S_ref fixado.
+        row_p12 = conn.execute("SELECT valor_json FROM cfg_limiares WHERE chave = 'kpi.P1.2'").fetchone()
+        assert row_p12 is not None
+        spec_p12_default = json.loads(row_p12["valor_json"])
+        assert spec_p12_default.get("p1_2_max_staleness_dias") == 365
+        assert spec_p12_default.get("s_ref_fixado_thesis_log") == "GPQA Diamond >= 56.0% (Epoch AI)"
+
+        rep_stale_with_sref = evaluate_mvp2_engine(conn, data_ref="2026-12-18", periodo_referencia="2026Q3")
+        p1_stale_with_sref = rep_stale_with_sref["pilares"]["estados"]["P1"]
+        assert p1_stale_with_sref["estado"] == "INCOMPLETO"
+        assert p1_stale_with_sref["cobertura_ok"] == 0
+        assert p1_stale_with_sref["detalhes"]["n_registros"] == 4
+        assert p1_stale_with_sref["detalhes"]["p1_2_defasagem_dias"] == 681
+        assert "681" in p1_stale_with_sref["detalhes"]["motivo"]
+
+        # 1. Override em memória para s_ref_fixado_thesis_log=null: testa bloqueio conjunto (staleness + S_ref)
+        spec_p12_null = dict(spec_p12_default)
+        spec_p12_null["s_ref_fixado_thesis_log"] = None
+        conn.execute(
+            "UPDATE cfg_limiares SET valor_json = ? WHERE chave = 'kpi.P1.2'",
+            (json.dumps(spec_p12_null, sort_keys=True, ensure_ascii=False),),
+        )
+        conn.commit()
+
         rep_stale = evaluate_mvp2_engine(conn, data_ref="2026-12-18", periodo_referencia="2026Q3")
         p1_stale = rep_stale["pilares"]["estados"]["P1"]
         assert p1_stale["estado"] == "INCOMPLETO"
@@ -806,15 +830,10 @@ def test_9_p1_governance_staleness_sref_and_ui_n_registros(tmp_path: Path) -> No
         assert p1_no_sref["detalhes"]["n_registros"] == 5
         assert "S_ref" in p1_no_sref["detalhes"]["motivo"]
 
-        # 3. Fixa S_ref em cfg_limiares -> P1.1 (255d) + P1.2 (200d) + S_ref fixado -> P1 VERDE com n_registros > 0
-        row_p12 = conn.execute("SELECT valor_json FROM cfg_limiares WHERE chave = 'kpi.P1.2'").fetchone()
-        assert row_p12 is not None
-        spec_p12 = json.loads(row_p12["valor_json"])
-        assert spec_p12.get("p1_2_max_staleness_dias") == 365
-        spec_p12["s_ref_fixado_thesis_log"] = "GPQA Diamond >= 56.0% (Epoch AI)"
+        # 3. Restaura S_ref em cfg_limiares -> P1.1 (255d) + P1.2 (200d) + S_ref fixado -> P1 VERDE com n_registros > 0
         conn.execute(
             "UPDATE cfg_limiares SET valor_json = ? WHERE chave = 'kpi.P1.2'",
-            (json.dumps(spec_p12, sort_keys=True, ensure_ascii=False),),
+            (json.dumps(spec_p12_default, sort_keys=True, ensure_ascii=False),),
         )
         conn.commit()
 
