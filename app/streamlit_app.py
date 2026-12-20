@@ -62,6 +62,38 @@ GROUP_LABELS = {
 LABEL_TO_GROUP = {v: k for k, v in GROUP_LABELS.items()}
 WINDOW_MONTHS = {"1M": 1, "3M": 3, "12M": 12}
 
+BASKET_DISPLAY_NAMES: dict[str, str] = {
+    "SW_INCUMBENTES": "Software Tradicional",
+    "SW_USAGE_BASED": "Software por Consumo",
+    "CTRL_SEMIS_EX_CESTA": "Semis (Controle)",
+    "CTRL_SP500_EW": "S&P 500 (Pesos Iguais)",
+    "COMPUTE_FOUNDRY": "Chips de IA & Fundições",
+    "MEMORIA_PACKAGING": "Memória & Empacotamento",
+    "REDES_OPTICA": "Redes & Óptica",
+    "HYPERSCALERS": "Hyperscalers",
+    "ENERGIA_ELETRICA": "Energia Elétrica",
+    "CIBERSEGURANCA": "Cibersegurança",
+}
+
+QUANT_SERIES_DISPLAY_NAMES: dict[str, str] = {
+    "VOL_C": "Volatilidade (21d, anualizada)",
+    "CORR_C": "Correlação entre Ativos (63d)",
+}
+
+
+def _display_basket(code: str | None) -> str:
+    if code is None:
+        return "N/A"
+    key = str(code)
+    return BASKET_DISPLAY_NAMES.get(key, key)
+
+
+def _replace_basket_codes(text: str) -> str:
+    out = str(text)
+    for code, label in BASKET_DISPLAY_NAMES.items():
+        out = out.replace(code, label)
+    return out
+
 
 @st.cache_data(ttl=60, show_spinner=False)
 def cached_status(db_str: str) -> dict[str, Any]:
@@ -248,7 +280,7 @@ def _format_pillar_kpis(pilar: dict[str, Any]) -> list[str]:
             f"`P4.4` Dívida/CAPEX: **{_fmt_pct(det.get('p4_4_big4'))}**"
         )
         lines.append(f"`F1`: **{det.get('f1_estado', 'N/A')}** · `F3`: **{det.get('f3_estado', 'N/A')}**")
-        lines.append("`FCF_MARGIN` isolado (somente exibição).")
+        lines.append("Margem de Caixa Livre (FCF) isolada (somente exibição).")
     elif pid == "P5":
         p51 = det.get("p5_1_edgar") or {}
         for tk in ("CRWD", "PANW"):
@@ -310,7 +342,7 @@ with st.container(horizontal=True, vertical_alignment="center"):
 st.caption(
     "100% read-only sobre SQLite local (zero LLM, zero chamadas externas). "
     "Camada A (preço) é contexto descritivo e não alimenta estado de pilares; "
-    "FCF Margin permanece isolado como somente exibição."
+    "Margem de Caixa Livre (FCF) permanece isolada como somente exibição."
 )
 
 tab_scorecard, tab_cestas, tab_rs, tab_hyper, tab_leitura, tab_quant = st.tabs(
@@ -491,7 +523,8 @@ with tab_scorecard:
                 st.markdown("**Sinais Compostos (`S1`–`S5`, incluindo `S5-E` e `S5-S`)**")
                 st.caption(
                     "Exigem `>= 2` famílias convergentes, persistência de 2 observações e `cobertura_ok = 1`. "
-                    "`S5-E` e `S5-S` têm teto máximo `ALERTA` e exibem sempre amostra `n` e IC 95% (Fisher). `FCF_MARGIN` nunca entra."
+                    "`S5-E` e `S5-S` têm teto máximo `ALERTA` e exibem sempre amostra `n` e IC 95% (Fisher). "
+                    "Margem de Caixa Livre (FCF) nunca entra."
                 )
                 if sinais_list:
                     sig_rows = []
@@ -944,7 +977,7 @@ with tab_cestas:
                         is_ctrl = code.startswith("CTRL_")
                         s_cfg: dict[str, Any] = {
                             "type": "line",
-                            "name": code,
+                            "name": _display_basket(code),
                             "showSymbol": False,
                             "encode": {"x": "data_pregao", "y": code},
                             "lineStyle": {
@@ -979,7 +1012,7 @@ with tab_cestas:
                         key="cestas_base100_chart",
                         alt=(
                             f"Evolução diária em base 100 das {len(ordered_cols)} cestas selecionadas "
-                            f"nos grupos {', '.join(active_groups)}"
+                            f"nos grupos {', '.join(GROUP_LABELS.get(g, g) for g in active_groups)}"
                         ),
                     )
 
@@ -1000,6 +1033,7 @@ with tab_cestas:
                             "status_cobertura",
                         ]
                     ].copy()
+                    table_cestas["cesta_codigo"] = table_cestas["cesta_codigo"].map(_display_basket)
                     st.dataframe(
                         table_cestas,
                         hide_index=True,
@@ -1048,12 +1082,17 @@ with tab_rs:
             sp_usage_incumb = compute_window_spread(series_df, "SW_USAGE_BASED", "SW_INCUMBENTES", w_months)
 
             st.subheader("Spreads-chave de rotação de valor", anchor=False)
+            sw_usage_lbl = _display_basket("SW_USAGE_BASED")
+            compute_lbl = _display_basket("COMPUTE_FOUNDRY")
+            sw_incumb_lbl = _display_basket("SW_INCUMBENTES")
+            ctrl_sp500_lbl = _display_basket("CTRL_SP500_EW")
+            ctrl_semis_lbl = _display_basket("CTRL_SEMIS_EX_CESTA")
             with st.container(horizontal=True):
                 s_uc_df = compute_basket_spread_series(series_df, "SW_USAGE_BASED", "COMPUTE_FOUNDRY")
                 if sp_usage_compute is not None:
                     uc_dir = "Jusante à frente" if sp_usage_compute["spread"] >= 0 else "Montante à frente"
                     st.metric(
-                        label=f"SW_USAGE_BASED vs. COMPUTE_FOUNDRY ({window_sel})",
+                        label=f"{sw_usage_lbl} vs. {compute_lbl} ({window_sel})",
                         value=_fmt_pct(sp_usage_compute["spread"]),
                         delta=f"RS {sp_usage_compute['rs_ratio']:.2f}x · {uc_dir}",
                         delta_color="normal" if sp_usage_compute["spread"] >= 0 else "inverse",
@@ -1061,22 +1100,26 @@ with tab_rs:
                         chart_type="line",
                         border=True,
                         help=(
-                            "Excesso de retorno da cesta de software usage-based sobre compute/foundry. "
+                            f"Excesso de retorno da cesta {sw_usage_lbl} sobre {compute_lbl}. "
                             "Sinaliza rotação de captura de valor de montante para jusante."
                         ),
                     )
                 else:
                     st.metric(
-                        label=f"SW_USAGE_BASED vs. COMPUTE_FOUNDRY ({window_sel})",
+                        label=f"{sw_usage_lbl} vs. {compute_lbl} ({window_sel})",
                         value="N/A",
                         border=True,
                     )
 
                 s_ui_df = compute_basket_spread_series(series_df, "SW_USAGE_BASED", "SW_INCUMBENTES")
                 if sp_usage_incumb is not None:
-                    ui_dir = "Usage-based à frente" if sp_usage_incumb["spread"] >= 0 else "Incumbentes à frente"
+                    ui_dir = (
+                        f"{sw_usage_lbl} à frente"
+                        if sp_usage_incumb["spread"] >= 0
+                        else f"{sw_incumb_lbl} à frente"
+                    )
                     st.metric(
-                        label=f"SW_USAGE_BASED vs. SW_INCUMBENTES ({window_sel})",
+                        label=f"{sw_usage_lbl} vs. {sw_incumb_lbl} ({window_sel})",
                         value=_fmt_pct(sp_usage_incumb["spread"]),
                         delta=f"RS {sp_usage_incumb['rs_ratio']:.2f}x · {ui_dir}",
                         delta_color="normal" if sp_usage_incumb["spread"] >= 0 else "inverse",
@@ -1084,13 +1127,13 @@ with tab_rs:
                         chart_type="line",
                         border=True,
                         help=(
-                            "Excesso de retorno de plataformas usage-based (SNOW, DDOG, MDB, NET) "
-                            "sobre software corporativo incumbente (NOW, CRM)."
+                            f"Excesso de retorno de {sw_usage_lbl} (SNOW, DDOG, MDB, NET) "
+                            f"sobre {sw_incumb_lbl} (NOW, CRM)."
                         ),
                     )
                 else:
                     st.metric(
-                        label=f"SW_USAGE_BASED vs. SW_INCUMBENTES ({window_sel})",
+                        label=f"{sw_usage_lbl} vs. {sw_incumb_lbl} ({window_sel})",
                         value="N/A",
                         border=True,
                     )
@@ -1105,6 +1148,7 @@ with tab_rs:
                     f"spread_semis_{w_key}": "vs_CTRL_SEMIS_EX_CESTA",
                 }
             )
+            bar_df["cesta_label"] = bar_df["cesta_codigo"].map(_display_basket)
             bar_df = bar_df.sort_values("vs_CTRL_SP500_EW", ascending=True).reset_index(drop=True)
 
             col_left, col_right = st.columns(2)
@@ -1117,35 +1161,40 @@ with tab_rs:
                         {
                             "legend": {"top": 0},
                             "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}, "valueFormatter": "percent"},
-                            "grid": {"left": 148, "right": 24, "top": 36, "bottom": 32},
-                            "dataset": {"source": bar_df},
+                            "grid": {"left": 180, "right": 24, "top": 36, "bottom": 32},
+                            "dataset": {
+                                "source": bar_df[["cesta_label", "vs_CTRL_SP500_EW", "vs_CTRL_SEMIS_EX_CESTA"]]
+                            },
                             "xAxis": {"type": "value", "axisLabel": {"formatter": "percent"}},
                             "yAxis": {"type": "category"},
                             "series": [
                                 {
                                     "type": "bar",
-                                    "name": "vs. CTRL_SP500_EW (RSP)",
-                                    "encode": {"x": "vs_CTRL_SP500_EW", "y": "cesta_codigo"},
+                                    "name": f"vs. {ctrl_sp500_lbl}",
+                                    "encode": {"x": "vs_CTRL_SP500_EW", "y": "cesta_label"},
                                 },
                                 {
                                     "type": "bar",
-                                    "name": "vs. CTRL_SEMIS_EX_CESTA",
-                                    "encode": {"x": "vs_CTRL_SEMIS_EX_CESTA", "y": "cesta_codigo"},
+                                    "name": f"vs. {ctrl_semis_lbl}",
+                                    "encode": {"x": "vs_CTRL_SEMIS_EX_CESTA", "y": "cesta_label"},
                                 },
                             ],
                         },
                         height=chart_h,
                         key="rs_bar_controls_chart",
                         alt=(
-                            f"Excesso de retorno em {window_sel} das cestas contra CTRL_SP500_EW e "
-                            "CTRL_SEMIS_EX_CESTA"
+                            f"Excesso de retorno em {window_sel} das cestas contra {ctrl_sp500_lbl} e "
+                            f"{ctrl_semis_lbl}"
                         ),
                     )
 
             with col_right:
                 with st.container(border=True):
                     st.subheader("Trajetória dos spreads de causalidade (Base 100)", anchor=False)
-                    st.caption("Razão diária relativa normalizada em 100 no início da série (acima de 100 favorece SW_USAGE_BASED).")
+                    st.caption(
+                        f"Razão diária relativa normalizada em 100 no início da série "
+                        f"(acima de 100 favorece {sw_usage_lbl})."
+                    )
                     if not s_uc_df.empty and not s_ui_df.empty:
                         sp_merged = pd.merge(
                             s_uc_df[["data_pregao", "ratio_base100"]].rename(
@@ -1172,7 +1221,7 @@ with tab_rs:
                                 "series": [
                                     {
                                         "type": "line",
-                                        "name": "SW_USAGE_BASED / COMPUTE_FOUNDRY",
+                                        "name": f"{sw_usage_lbl} / {compute_lbl}",
                                         "showSymbol": False,
                                         "encode": {"x": "data_pregao", "y": "Usage_vs_Compute"},
                                         "markLine": {
@@ -1184,7 +1233,7 @@ with tab_rs:
                                     },
                                     {
                                         "type": "line",
-                                        "name": "SW_USAGE_BASED / SW_INCUMBENTES",
+                                        "name": f"{sw_usage_lbl} / {sw_incumb_lbl}",
                                         "showSymbol": False,
                                         "encode": {"x": "data_pregao", "y": "Usage_vs_Incumbentes"},
                                     },
@@ -1193,8 +1242,8 @@ with tab_rs:
                             height=chart_h,
                             key="rs_spreads_line_chart",
                             alt=(
-                                "Evolução relativa em base 100 de SW_USAGE_BASED contra COMPUTE_FOUNDRY "
-                                "e contra SW_INCUMBENTES"
+                                f"Evolução relativa em base 100 de {sw_usage_lbl} contra {compute_lbl} "
+                                f"e contra {sw_incumb_lbl}"
                             ),
                         )
 
@@ -1215,6 +1264,7 @@ with tab_rs:
                         "spread_semis_12m",
                     ]
                 ].copy()
+                rs_table["cesta_codigo"] = rs_table["cesta_codigo"].map(_display_basket)
                 st.dataframe(
                     rs_table,
                     hide_index=True,
@@ -1222,16 +1272,16 @@ with tab_rs:
                         "cesta_codigo": st.column_config.TextColumn("Cesta", pinned=True),
                         "grupo": st.column_config.TextColumn("Grupo"),
                         "ret_1m": st.column_config.NumberColumn("Ret 1M", format="percent"),
-                        "spread_sp500_1m": st.column_config.NumberColumn("vs RSP 1M", format="percent"),
+                        "spread_sp500_1m": st.column_config.NumberColumn("vs S&P 500 1M", format="percent"),
                         "spread_semis_1m": st.column_config.NumberColumn("vs Semis 1M", format="percent"),
                         "ret_3m": st.column_config.NumberColumn("Ret 3M", format="percent"),
-                        "spread_sp500_3m": st.column_config.NumberColumn("vs RSP 3M", format="percent"),
+                        "spread_sp500_3m": st.column_config.NumberColumn("vs S&P 500 3M", format="percent"),
                         "spread_semis_3m": st.column_config.NumberColumn("vs Semis 3M", format="percent"),
                         "ret_12m": st.column_config.NumberColumn("Ret 12M", format="percent"),
-                        "spread_sp500_12m": st.column_config.NumberColumn("vs RSP 12M", format="percent"),
+                        "spread_sp500_12m": st.column_config.NumberColumn("vs S&P 500 12M", format="percent"),
                         "spread_semis_12m": st.column_config.NumberColumn("vs Semis 12M", format="percent"),
                     },
-                    alt="Matriz de retornos e excessos de retorno contra RSP e Semis ex-cesta em 1M, 3M e 12M",
+                    alt=f"Matriz de retornos e excessos de retorno contra {ctrl_sp500_lbl} e {ctrl_semis_lbl} em 1M, 3M e 12M",
                 )
 
 # =============================================================================
@@ -1283,7 +1333,7 @@ with tab_hyper:
                 capex_cfo_status = (
                     "Acima de 1.0x (gasto > caixa)"
                     if (capex_cfo_val is not None and not pd.isna(capex_cfo_val) and capex_cfo_val > 1.0)
-                    else "Abaixo de 1.0x (coberto por CFO)"
+                    else "Abaixo de 1.0x (coberto pelo caixa)"
                 )
 
                 capex_delta_txt = None
@@ -1293,7 +1343,7 @@ with tab_hyper:
 
                 with st.container(horizontal=True):
                     st.metric(
-                        label="CAPEX total TTM",
+                        label="Investimento (CAPEX 12m)",
                         value=_fmt_usd_bi(latest["CAPEX_total_TTM"]),
                         delta=capex_delta_txt,
                         delta_color="off",
@@ -1303,36 +1353,36 @@ with tab_hyper:
                         help="Soma móvel de 4 trimestres calendário de CAPEX de caixa + arrendamento financeiro (Classe B).",
                     )
                     st.metric(
-                        label="CAPEX / CFO (TTM)",
+                        label="CAPEX / Caixa Operacional (12m)",
                         value=_fmt_ratio_x(capex_cfo_val),
                         delta=capex_cfo_status,
                         delta_color="inverse" if (capex_cfo_val is not None and not pd.isna(capex_cfo_val) and capex_cfo_val > 1.0) else "normal",
                         chart_data=valid_core["CAPEX_sobre_CFO"].dropna().tolist(),
                         chart_type="line",
                         border=True,
-                        help="P4.1: Razão CAPEX_total_TTM / CFO_TTM. Valor > 1.0x indica gasto acima da geração operacional de caixa.",
+                        help="P4.1: Razão CAPEX / Caixa Operacional (12m). Valor > 1.0x indica gasto acima da geração operacional de caixa.",
                     )
                     st.metric(
-                        label="D&A / Receita (TTM)",
+                        label="Depreciação / Receita (12m)",
                         value=_fmt_pct(latest["DA_sobre_Receita"], signed=False),
                         delta="P4.3 (Classe B)",
                         delta_color="off",
                         chart_data=sub["DA_sobre_Receita"].dropna().tolist(),
                         chart_type="line",
                         border=True,
-                        help="P4.3: D&A_TTM / Revenue_TTM. Reflete o impacto defasado do ciclo de CAPEX sobre a DRE.",
+                        help="P4.3: Depreciação & Amortização / Receita (12m). Reflete o impacto defasado do ciclo de CAPEX sobre a DRE.",
                     )
                     st.metric(
-                        label="FCF Margin (somente exibição)",
+                        label="Margem de Caixa Livre (FCF)",
                         value=_fmt_pct(latest["FCF_Margin_Exibicao"], signed=False),
-                        delta="Não entra em sinais",
+                        delta="Somente exibição · Não entra em sinais",
                         delta_color="off",
                         chart_data=valid_core["FCF_Margin_Exibicao"].dropna().tolist(),
                         chart_type="line",
                         border=True,
                         help=(
-                            "Métrica estritamente de exibição: (CFO_TTM - CAPEX_total_TTM) / Revenue_TTM. "
-                            "Excluída dos sinais compostos para evitar dupla contagem com CAPEX / CFO."
+                            "Métrica estritamente de exibição: (Caixa Operacional − CAPEX) / Receita (últimos 12 meses). "
+                            "Excluída dos sinais compostos para evitar dupla contagem com CAPEX / Caixa Operacional."
                         ),
                     )
 
@@ -1353,7 +1403,7 @@ with tab_hyper:
                 c1, c2 = st.columns(2)
                 with c1:
                     with st.container(border=True):
-                        st.subheader("CAPEX total TTM vs. CFO TTM (US$ Bi)", anchor=False)
+                        st.subheader("Investimento (CAPEX 12m) vs. Caixa Operacional (US$ Bi)", anchor=False)
                         st.caption("Soma móvel de 4 trimestres calendário desde 2021Q1.")
                         st.echarts_chart(
                             {
@@ -1366,19 +1416,19 @@ with tab_hyper:
                                 "series": [
                                     {
                                         "type": "bar",
-                                        "name": "CAPEX total TTM",
+                                        "name": "Investimento (CAPEX 12m)",
                                         "encode": {"x": "periodo", "y": "CAPEX_total_TTM_B"},
                                     },
                                     {
                                         "type": "line",
-                                        "name": "CFO TTM",
+                                        "name": "Caixa Operacional (12m)",
                                         "showSymbol": True,
                                         "symbolSize": 5,
                                         "encode": {"x": "periodo", "y": "CFO_TTM_B"},
                                     },
                                     {
                                         "type": "line",
-                                        "name": "CAPEX Arrend. Fin. TTM",
+                                        "name": "CAPEX Arrend. Fin. (12m)",
                                         "showSymbol": False,
                                         "lineStyle": {"type": "dashed", "width": 1.6},
                                         "encode": {"x": "periodo", "y": "CAPEX_arrend_TTM_B"},
@@ -1387,13 +1437,13 @@ with tab_hyper:
                             },
                             height=340,
                             key=f"hyper_capex_cfo_abs_{ent_code}",
-                            alt=f"Evolução trimestral TTM de CAPEX total e CFO em bilhões de dólares para {scope_choice}",
+                            alt=f"Evolução trimestral (12m) de Investimento (CAPEX 12m) e Caixa Operacional em bilhões de dólares para {scope_choice}",
                         )
 
                 with c2:
                     with st.container(border=True):
-                        st.subheader("CAPEX / CFO TTM (linha de referência em 1.0x)", anchor=False)
-                        st.caption("Acima de 1.0x indica que o CAPEX total excede o fluxo de caixa operacional.")
+                        st.subheader("CAPEX / Caixa Operacional (12m) (linha de referência em 1.0x)", anchor=False)
+                        st.caption("Acima de 1.0x indica que o investimento total excede o fluxo de caixa operacional.")
                         st.echarts_chart(
                             {
                                 "legend": {"top": 0},
@@ -1405,7 +1455,7 @@ with tab_hyper:
                                 "series": [
                                     {
                                         "type": "line",
-                                        "name": "CAPEX / CFO (TTM)",
+                                        "name": "CAPEX / Caixa Operacional (12m)",
                                         "showSymbol": True,
                                         "symbolSize": 6,
                                         "areaStyle": {"opacity": 0.14},
@@ -1423,20 +1473,21 @@ with tab_hyper:
                             },
                             height=340,
                             key=f"hyper_capex_over_cfo_{ent_code}",
-                            alt=f"Evolução da razão CAPEX sobre CFO TTM de {scope_choice} com linha de referência em 1.0x",
+                            alt=f"Evolução da razão CAPEX / Caixa Operacional (12m) de {scope_choice} com linha de referência em 1.0x",
                         )
 
                 with st.container(border=True):
-                    st.subheader("D&A / Receita (TTM) e FCF Margin (somente exibição)", anchor=False)
+                    st.subheader("Depreciação / Receita (12m) e Margem de Caixa Livre (FCF)", anchor=False)
                     da_missing = int(sub["DA_sobre_Receita"].isna().sum())
                     da_note = (
-                        f" Nota: {da_missing} trimestres iniciais sem D&A trimestral padrão us-gaap no companyfacts da SEC "
-                        "(MSFT pré-2024Q3 e GOOGL pré-2023Q1 usavam tags de extensão privada)."
+                        f" Nota: {da_missing} trimestres iniciais sem D&A padrão na base da SEC "
+                        "(MSFT pré-2024Q3 e GOOGL pré-2023Q1 usavam tags próprias)."
                         if da_missing > 0
                         else ""
                     )
                     st.caption(
-                        "FCF Margin = (CFO_TTM − CAPEX_total_TTM) / Revenue_TTM, mantida apenas para exibição."
+                        "Margem de Caixa Livre = (Caixa Operacional − CAPEX) / Receita (últimos 12 meses), "
+                        "exibida apenas como contexto."
                         + da_note
                     )
                     st.echarts_chart(
@@ -1452,14 +1503,14 @@ with tab_hyper:
                             "series": [
                                 {
                                     "type": "line",
-                                    "name": "D&A / Receita (TTM)",
+                                    "name": "Depreciação / Receita (12m)",
                                     "showSymbol": True,
                                     "symbolSize": 5,
                                     "encode": {"x": "periodo", "y": "DA_sobre_Receita"},
                                 },
                                 {
                                     "type": "line",
-                                    "name": "FCF Margin (somente exibição)",
+                                    "name": "Margem de Caixa Livre (FCF · somente exibição)",
                                     "showSymbol": True,
                                     "symbolSize": 5,
                                     "lineStyle": {"type": "dashed", "width": 2},
@@ -1475,7 +1526,7 @@ with tab_hyper:
                         },
                         height=310,
                         key=f"hyper_da_fcf_{ent_code}",
-                        alt=f"Evolução trimestral TTM de D&A sobre Receita e FCF Margin (exibição) de {scope_choice}",
+                        alt=f"Evolução trimestral (12m) de Depreciação / Receita (12m) e Margem de Caixa Livre (FCF, somente exibição) de {scope_choice}",
                     )
 
                 with st.container(border=True):
@@ -1516,18 +1567,18 @@ with tab_hyper:
                             "periodo": st.column_config.TextColumn("Trimestre", pinned=True),
                             "filed_at": st.column_config.TextColumn("Publicado (filed)"),
                             "flag_derivado": st.column_config.TextColumn("Derivado"),
-                            "Revenue_TTM_B": st.column_config.NumberColumn("Receita TTM ($B)", format="$%.1fB"),
-                            "CFO_TTM_B": st.column_config.NumberColumn("CFO TTM ($B)", format="$%.1fB"),
-                            "CAPEX_total_TTM_B": st.column_config.NumberColumn("CAPEX Total TTM ($B)", format="$%.1fB"),
+                            "Revenue_TTM_B": st.column_config.NumberColumn("Receita 12m ($B)", format="$%.1fB"),
+                            "CFO_TTM_B": st.column_config.NumberColumn("Caixa Operacional 12m ($B)", format="$%.1fB"),
+                            "CAPEX_total_TTM_B": st.column_config.NumberColumn("Investimento (CAPEX 12m) ($B)", format="$%.1fB"),
                             "CAPEX_arrend_B": st.column_config.NumberColumn("Arrend. Fin. Q ($B)", format="$%.2fB"),
-                            "CAPEX_sobre_CFO": st.column_config.NumberColumn("CAPEX / CFO", format="%.2fx"),
-                            "DA_sobre_Receita": st.column_config.NumberColumn("D&A / Receita", format="percent"),
-                            "FCF_Margin_Exibicao": st.column_config.NumberColumn("FCF Margin (exib.)", format="percent"),
-                            "GrossProfit_TTM_B": st.column_config.NumberColumn("Lucro Bruto TTM ($B)", format="$%.1fB"),
-                            "OpIncome_TTM_B": st.column_config.NumberColumn("OpIncome TTM ($B)", format="$%.1fB"),
+                            "CAPEX_sobre_CFO": st.column_config.NumberColumn("CAPEX / Caixa Operacional (12m)", format="%.2fx"),
+                            "DA_sobre_Receita": st.column_config.NumberColumn("Depreciação / Receita (12m)", format="percent"),
+                            "FCF_Margin_Exibicao": st.column_config.NumberColumn("Margem de Caixa Livre (FCF · exib.)", format="percent"),
+                            "GrossProfit_TTM_B": st.column_config.NumberColumn("Lucro Bruto 12m ($B)", format="$%.1fB"),
+                            "OpIncome_TTM_B": st.column_config.NumberColumn("Lucro Operacional 12m ($B)", format="$%.1fB"),
                             "notas_derivacao": st.column_config.TextColumn("Notas de derivação"),
                         },
-                        alt=f"Tabela trimestral auditável de métricas TTM, datas de publicação e flags de derivação para {scope_choice}",
+                        alt=f"Tabela trimestral auditável de métricas 12m, datas de publicação e flags de derivação para {scope_choice}",
                     )
 
 # =============================================================================
@@ -1590,9 +1641,9 @@ with tab_leitura:
         with row1_left:
             with st.container(border=True, height="stretch"):
                 st.markdown("**Liderança e atraso da cadeia (1M · 3M · 12M)**")
-                st.caption("Top 2 e bottom 2 entre as 8 cestas centrais em retorno absoluto e relativo a RSP.")
+                st.caption("Top 2 e bottom 2 entre as 8 cestas centrais em retorno absoluto e relativo a S&P 500 (Pesos Iguais).")
                 for bullet in readings["lideranca_cadeia"]["bullets"]:
-                    st.markdown(f"- {bullet}")
+                    st.markdown(f"- {_replace_basket_codes(bullet)}")
 
         with row1_right:
             with st.container(border=True, height="stretch"):
@@ -1613,7 +1664,8 @@ with tab_leitura:
                     else:
                         dir_badge = ":gray-badge[Sem direção]"
                     st.markdown(
-                        f"- **{par['rotulo']}** {dir_badge} ({vals_txt}) — {par['direcao_label']}."
+                        f"- **{_replace_basket_codes(par['rotulo'])}** {dir_badge} ({vals_txt}) — "
+                        f"{_replace_basket_codes(par['direcao_label'])}."
                     )
                 st.info(
                     readings["spreads_chave"]["regra_r4_aviso"],
@@ -1624,14 +1676,14 @@ with tab_leitura:
 
         with row2_left:
             with st.container(border=True, height="stretch"):
-                st.markdown("**Raio-X de caixa Big4 (TTM)**")
+                st.markdown("**Raio-X de caixa Big4 (12m)**")
                 big4_data = readings["raio_x_big4"]
                 big4_summary = big4_data.get("big4")
                 if big4_summary is not None:
                     st.caption(
-                        f"Último TTM válido: **{big4_summary['periodo']}** · "
+                        f"Último 12m válido: **{big4_summary['periodo']}** · "
                         f"Último `filed` SEC: **{big4_summary['filed_at'] or 'N/A'}** · "
-                        "FCF Margin é apenas exibição (não entra em sinais)."
+                        "Margem de Caixa Livre (FCF) é apenas exibição (não entra em sinais)."
                     )
                 for bullet in big4_data["bullets"]:
                     st.markdown(f"- {bullet}")
@@ -1646,14 +1698,14 @@ with tab_leitura:
                         if info["acelerando_capex_cfo"]:
                             flags_txt.append(":orange-badge[Acelerando]")
                         if not flags_txt:
-                            flags_txt.append(":green-badge[Coberto por CFO]")
+                            flags_txt.append(":green-badge[Coberto pelo caixa]")
                         em_rows.append(
                             {
                                 "Emissor": f"**{tk}** ({info['periodo']})",
-                                "CAPEX TTM": _fmt_usd_bi(info["capex_total_ttm"]),
-                                "CAPEX / CFO": _fmt_ratio_x(info["capex_sobre_cfo"]),
+                                "Investimento (CAPEX 12m)": _fmt_usd_bi(info["capex_total_ttm"]),
+                                "CAPEX / Caixa Operacional (12m)": _fmt_ratio_x(info["capex_sobre_cfo"]),
                                 "Arrend. Fin.": _fmt_pct(info["peso_arrend_fin"], signed=False),
-                                "D&A / Rec.": _fmt_pct(info["da_sobre_receita"], signed=False),
+                                "Depreciação / Receita (12m)": _fmt_pct(info["da_sobre_receita"], signed=False),
                                 "Sinalização": " ".join(flags_txt),
                             }
                         )
@@ -1661,7 +1713,7 @@ with tab_leitura:
                         pd.DataFrame(em_rows),
                         border="horizontal",
                         hide_index=True,
-                        alt="Resumo do último TTM de CAPEX, CAPEX sobre CFO, arrendamento financeiro e D&A sobre receita dos quatro hyperscalers",
+                        alt="Resumo dos últimos 12m de Investimento (CAPEX 12m), CAPEX / Caixa Operacional (12m), arrendamento financeiro e Depreciação / Receita (12m) dos quatro hyperscalers",
                     )
 
                 if big4_data["avisos"]:
@@ -1676,10 +1728,10 @@ with tab_leitura:
                 st.caption("Estado da última coleta, cobertura de cestas, ABBNY, Stooq e lacunas conhecidas.")
                 aud = readings["auditoria_limitacoes"]
                 for bullet in aud["bullets"]:
-                    st.markdown(f"- {bullet}")
+                    st.markdown(f"- {_replace_basket_codes(bullet)}")
                 st.markdown("**Lacunas documentadas (v1.1)**")
                 for lacuna in aud["lacunas_documentadas"]:
-                    st.markdown(f"- {lacuna}")
+                    st.markdown(f"- {_replace_basket_codes(lacuna)}")
 
         # ---------------------------------------------------------------------
         # MEIO: COMO INTERPRETAR CRUZAMENTOS (MATRIZ DE CENÁRIOS CAUSAIS)
@@ -1959,7 +2011,12 @@ with tab_quant:
                 # Gráfico dos últimos 252 pregões: VOL_C, CORR_C e faixas de regime vs limiares congelados
                 series_252 = v1.get("series_252") or []
                 if series_252:
-                    st.markdown("**Histórico dos últimos 252 pregões — `VOL_C`, `CORR_C` e faixas de regime vs. limiares congelados**")
+                    st.markdown("**Últimos 252 pregões (1 ano) — Volatilidade, Correlação e Limites de Regime**")
+                    st.caption(
+                        "Linhas horizontais indicam percentis históricos congelados: Vol. p90 e Vol. p70 (volatilidade) "
+                        "e Corr. p80 e Corr. p50 (correlação). Faixas sombreadas: verde = normal (expansão) · "
+                        "âmbar/roxo = rotação ou concentração · laranja/vermelho = defensiva (deterioração ou estresse)."
+                    )
                     s252_df = pd.DataFrame(series_252)
                     # Constrói intervalos contíguos de regime para sombreamento (markArea) sem cálculo estatístico
                     regime_colors = {
@@ -2005,26 +2062,26 @@ with tab_quant:
 
                     vol_mark_lines: list[dict[str, Any]] = []
                     if thresholds.get("VOL_C.q90") is not None:
-                        vol_mark_lines.append({"yAxis": thresholds["VOL_C.q90"], "name": "VOL q90", "label": {"formatter": "VOL q90"}})
+                        vol_mark_lines.append({"yAxis": thresholds["VOL_C.q90"], "name": "Vol. p90", "label": {"formatter": "Vol. p90"}})
                     if thresholds.get("VOL_C.q70") is not None:
-                        vol_mark_lines.append({"yAxis": thresholds["VOL_C.q70"], "name": "VOL q70", "label": {"formatter": "VOL q70"}})
+                        vol_mark_lines.append({"yAxis": thresholds["VOL_C.q70"], "name": "Vol. p70", "label": {"formatter": "Vol. p70"}})
 
                     corr_mark_lines: list[dict[str, Any]] = []
                     if thresholds.get("CORR_C.q80") is not None:
-                        corr_mark_lines.append({"yAxis": thresholds["CORR_C.q80"], "name": "CORR q80", "label": {"formatter": "CORR q80"}})
+                        corr_mark_lines.append({"yAxis": thresholds["CORR_C.q80"], "name": "Corr. p80", "label": {"formatter": "Corr. p80"}})
                     if thresholds.get("CORR_C.q50") is not None:
-                        corr_mark_lines.append({"yAxis": thresholds["CORR_C.q50"], "name": "CORR q50", "label": {"formatter": "CORR q50"}})
+                        corr_mark_lines.append({"yAxis": thresholds["CORR_C.q50"], "name": "Corr. p50", "label": {"formatter": "Corr. p50"}})
 
                     st.echarts_chart(
                         {
                             "legend": {"top": 0},
                             "tooltip": {"trigger": "axis"},
-                            "grid": {"left": 56, "right": 56, "top": 42, "bottom": 54},
+                            "grid": {"left": 60, "right": 60, "top": 48, "bottom": 54},
                             "dataset": {"source": s252_df[["d", "vol_c", "corr_c", "regime"]]},
                             "xAxis": {"type": "category"},
                             "yAxis": [
-                                {"type": "value", "name": "VOL_C", "axisLabel": {"formatter": "percent"}},
-                                {"type": "value", "name": "CORR_C", "min": -0.2, "max": 1.0, "splitLine": {"show": False}},
+                                {"type": "value", "name": "Volatilidade (21d, anualizada)", "axisLabel": {"formatter": "percent"}},
+                                {"type": "value", "name": "Correlação entre Ativos (63d)", "min": -0.2, "max": 1.0, "splitLine": {"show": False}},
                             ],
                             "dataZoom": [
                                 {"type": "inside"},
@@ -2033,7 +2090,7 @@ with tab_quant:
                             "series": [
                                 {
                                     "type": "line",
-                                    "name": "VOL_C (21d an.)",
+                                    "name": "Volatilidade (21d, anualizada)",
                                     "yAxisIndex": 0,
                                     "showSymbol": False,
                                     "encode": {"x": "d", "y": "vol_c", "tooltip": ["vol_c", "regime"]},
@@ -2043,7 +2100,7 @@ with tab_quant:
                                 },
                                 {
                                     "type": "line",
-                                    "name": "CORR_C (63d Pearson)",
+                                    "name": "Correlação entre Ativos (63d)",
                                     "yAxisIndex": 1,
                                     "showSymbol": False,
                                     "lineStyle": {"type": "dashed", "width": 2},
@@ -2055,7 +2112,7 @@ with tab_quant:
                         },
                         height=360,
                         key="quant_v1_regime_series_chart",
-                        alt="Evolução dos últimos 252 pregões de VOL_C e CORR_C com faixas de regime e linhas de limiares congelados",
+                        alt="Últimos 252 pregões (1 ano) de Volatilidade (21d, anualizada) e Correlação entre Ativos (63d) com faixas de regime e percentis históricos congelados",
                     )
 
             # -----------------------------------------------------------------
@@ -2112,7 +2169,7 @@ with tab_quant:
                         m = b.get("metrics") or {}
                         v2_rows.append(
                             {
-                                "Cesta": b["basket_id"],
+                                "Cesta": _display_basket(b["basket_id"]),
                                 "Nome": b["nome"],
                                 "Grupo": b["grupo"],
                                 "RET_21": (m.get("RET_21") or {}).get("value"),
@@ -2155,7 +2212,7 @@ with tab_quant:
                             hm_records.append(
                                 {
                                     "metrica": mc,
-                                    "cesta": b["basket_id"],
+                                    "cesta": _display_basket(b["basket_id"]),
                                     "valor": round(float(v_raw), 4) if v_raw is not None else None,
                                 }
                             )
@@ -2163,7 +2220,7 @@ with tab_quant:
                     st.echarts_chart(
                         {
                             "tooltip": {"position": "top", "valueFormatter": "percent"},
-                            "grid": {"left": 180, "right": 40, "top": 24, "bottom": 64},
+                            "grid": {"left": 190, "right": 40, "top": 24, "bottom": 64},
                             "dataset": {"source": hm_df},
                             "xAxis": {"type": "category", "splitArea": {"show": True}},
                             "yAxis": {"type": "category", "inverse": True, "splitArea": {"show": True}},
@@ -2208,7 +2265,7 @@ with tab_quant:
                     v3_plot = pd.DataFrame(
                         [
                             {
-                                "cesta": b["basket_id"],
+                                "cesta": _display_basket(b["basket_id"]),
                                 "F1": b.get("r2_F1") or 0.0,
                                 "F2": b.get("r2_F2") or 0.0,
                                 "F3": b.get("r2_F3") or 0.0,
@@ -2222,7 +2279,7 @@ with tab_quant:
                         {
                             "legend": {"top": 0},
                             "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}, "valueFormatter": "percent"},
-                            "grid": {"left": 180, "right": 24, "top": 36, "bottom": 28},
+                            "grid": {"left": 190, "right": 24, "top": 36, "bottom": 28},
                             "dataset": {"source": v3_plot},
                             "xAxis": {"type": "value", "min": 0, "max": 1, "axisLabel": {"formatter": "percent"}},
                             "yAxis": {"type": "category", "inverse": True},
@@ -2375,7 +2432,10 @@ with tab_quant:
                     if neff_list:
                         neff_ui = [
                             {
-                                "Série": f"`{item['series_code']}`",
+                                "Série": QUANT_SERIES_DISPLAY_NAMES.get(
+                                    str(item.get("series_code") or ""),
+                                    f"`{item['series_code']}`",
+                                ),
                                 "`n`": int(item.get("n") or 0),
                                 "`K` lags": int(item.get("k_lags") or 0),
                                 "`n_eff`": _fmt_num(item.get("n_eff"), 2),
@@ -2386,7 +2446,7 @@ with tab_quant:
                             pd.DataFrame(neff_ui),
                             border="horizontal",
                             hide_index=True,
-                            alt="Tamanho amostral efetivo n_eff calculado por Newey-West Bartlett para as séries diárias CENTRAL_EW_RET, VOL_C e CORR_C",
+                            alt="Tamanho amostral efetivo n_eff calculado por Newey-West Bartlett para as séries diárias CENTRAL_EW_RET, Volatilidade (21d, anualizada) e Correlação entre Ativos (63d)",
                         )
                     in_aud = v4.get("insample_audit") or {}
                     if in_aud:
