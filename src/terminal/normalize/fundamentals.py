@@ -238,13 +238,14 @@ def _form_rank(form: str) -> tuple[int, int]:
     return (is_amend, is_10k)
 
 
-def _select_authoritative_observation(candidates: list[dict[str, Any]]) -> dict[str, Any]:
-    """Seleciona valor mais recente (capturando restatements) com o ``filed`` mais antigo desse valor.
+def _select_distinct_vintages(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Retorna a sequência cronológica de vintages distintos para um mesmo ``(start, end)``.
 
-    Isso preserva simultaneamente:
-    1. Acurácia contábil (restatements em 10-K/A ou comparativos revisados vencem).
-    2. Disciplina Point-in-Time (se o comparativo do ano seguinte repete o mesmo número,
-       preserva-se a data de publicação original em que o mercado recebeu o dado).
+    Preserva simultaneamente:
+    1. Acurácia contábil (restatements em 10-K/A ou comparativos revisados geram novo vintage).
+    2. Disciplina Point-in-Time (comparativo que repete o mesmo número dentro de ``tol``
+       preserva a data de publicação original, enquanto mudanças reais preservam o vintage
+       pré-restatement para consultas históricas ``data_publicacao <= data_ref``).
     """
     ordered = sorted(
         candidates,
@@ -254,20 +255,28 @@ def _select_authoritative_observation(candidates: list[dict[str, Any]]) -> dict[
             str(r.get("accn") or ""),
         ),
     )
-    latest = ordered[-1]
-    auth_val = float(latest["val"])
-    tol = 1e-6 * max(1.0, abs(auth_val))
+    vintages: list[dict[str, Any]] = []
+    for item in ordered:
+        val = float(item["val"])
+        filed_day = str(item.get("filed") or "")[:10]
+        if not vintages:
+            vintages.append(item)
+            continue
+        prev = vintages[-1]
+        prev_val = float(prev["val"])
+        tol = 1e-6 * max(1.0, abs(prev_val))
+        if abs(val - prev_val) <= tol:
+            continue
+        if filed_day == str(prev.get("filed") or "")[:10]:
+            vintages[-1] = item
+        else:
+            vintages.append(item)
+    return vintages
 
-    matching = [r for r in ordered if abs(float(r["val"]) - auth_val) <= tol]
-    earliest_matching = min(
-        matching,
-        key=lambda r: (
-            str(r.get("filed") or "9999-12-31"),
-            0 if not str(r.get("form") or "").upper().endswith("/A") else 1,
-            str(r.get("accn") or ""),
-        ),
-    )
-    return earliest_matching
+
+def _select_authoritative_observation(candidates: list[dict[str, Any]]) -> dict[str, Any]:
+    """Seleciona o vintage autoritativo (mais recente) com o ``filed`` mais antigo desse valor."""
+    return _select_distinct_vintages(candidates)[-1]
 
 
 def extract_tag_period_facts(
@@ -328,24 +337,24 @@ def extract_tag_period_facts(
 
     results: list[RawPeriodFact] = []
     for (start_dt, end_dt, dur_kind), bucket in grouped.items():
-        chosen = _select_authoritative_observation(bucket)
-        results.append(
-            RawPeriodFact(
-                start=start_dt,
-                end=end_dt,
-                duration_kind=dur_kind,
-                valor=float(chosen["val"]),
-                unidade=tag_spec.unidade,
-                taxonomia=tag_spec.taxonomia,
-                tag_xbrl=tag_spec.tag_xbrl,
-                form_sec=str(chosen.get("form") or "").strip().upper(),
-                accession_number=str(chosen.get("accn") or "").strip(),
-                filed_at=str(chosen.get("filed") or "").strip()[:10],
-                prioridade_tag=tag_spec.prioridade,
+        for chosen in _select_distinct_vintages(bucket):
+            results.append(
+                RawPeriodFact(
+                    start=start_dt,
+                    end=end_dt,
+                    duration_kind=dur_kind,
+                    valor=float(chosen["val"]),
+                    unidade=tag_spec.unidade,
+                    taxonomia=tag_spec.taxonomia,
+                    tag_xbrl=tag_spec.tag_xbrl,
+                    form_sec=str(chosen.get("form") or "").strip().upper(),
+                    accession_number=str(chosen.get("accn") or "").strip(),
+                    filed_at=str(chosen.get("filed") or "").strip()[:10],
+                    prioridade_tag=tag_spec.prioridade,
+                )
             )
-        )
 
-    results.sort(key=lambda f: (f.end, f.start or date.min, f.duration_kind))
+    results.sort(key=lambda f: (f.end, f.start or date.min, f.duration_kind, f.filed_at, f.accession_number))
     return results
 
 
@@ -378,6 +387,28 @@ def _normalize_single_tag_flows(
     standalone_by_quarter: dict[str, NormalizedEdgarFact] = {}
     audit_raw_facts: list[NormalizedEdgarFact] = []
 
+    def _register_standalone(periodo: str, fact: NormalizedEdgarFact) -> None:
+        """Mantém o vintage mais recente em ``standalone_by_quarter`` e preserva vintages pré-restatement."""
+        prev = standalone_by_quarter.get(periodo)
+        if prev is None:
+            standalone_by_quarter[periodo] = fact
+            return
+        tol = 1e-6 * max(1.0, abs(prev.valor))
+        if abs(fact.valor - prev.valor) <= tol:
+            # Mesmo valor dentro da tolerância: mantém o filed mais antigo
+            if fact.filed_at < prev.filed_at:
+                standalone_by_quarter[periodo] = fact
+            return
+        if fact.filed_at > prev.filed_at:
+            audit_raw_facts.append(prev)
+            standalone_by_quarter[periodo] = fact
+        elif fact.filed_at < prev.filed_at:
+            audit_raw_facts.append(fact)
+        else:
+            # Mesmo dia: mantém versão de maior precedência
+            if _form_rank(fact.form_sec) >= _form_rank(prev.form_sec):
+                standalone_by_quarter[periodo] = fact
+
     if not raw_facts:
         return standalone_by_quarter, audit_raw_facts
 
@@ -387,29 +418,32 @@ def _normalize_single_tag_flows(
                 cq = map_end_date_to_calendar_quarter(f.end, max_desvio_dias=max_desvio_dias)
             except CalendarizationError:
                 continue
-            standalone_by_quarter[cq.periodo] = NormalizedEdgarFact(
-                ticker=ticker,
-                cik=cik,
-                conceito=conceito,
-                frame_calendario=cq.frame_calendario,
-                ano_calendario=cq.ano,
-                trimestre_calendario=cq.trimestre,
-                tipo_periodo="Q",
-                data_inicio=None,
-                data_fim=f.end.isoformat(),
-                valor=f.valor,
-                unidade=f.unidade,
-                moeda=f.unidade if len(f.unidade) == 3 else "USD",
-                taxonomia=f.taxonomia,
-                tag_xbrl=f.tag_xbrl,
-                form_sec=f.form_sec,
-                accession_number=f.accession_number,
-                filed_at=f.filed_at,
-                derivado=0,
-                formula_derivacao=None,
-                classe_dado="A",
-                in_sample=_is_in_sample(f.filed_at, in_sample_cutoff),
-                desvio_dias=cq.desvio_dias,
+            _register_standalone(
+                cq.periodo,
+                NormalizedEdgarFact(
+                    ticker=ticker,
+                    cik=cik,
+                    conceito=conceito,
+                    frame_calendario=cq.frame_calendario,
+                    ano_calendario=cq.ano,
+                    trimestre_calendario=cq.trimestre,
+                    tipo_periodo="Q",
+                    data_inicio=None,
+                    data_fim=f.end.isoformat(),
+                    valor=f.valor,
+                    unidade=f.unidade,
+                    moeda=f.unidade if len(f.unidade) == 3 else "USD",
+                    taxonomia=f.taxonomia,
+                    tag_xbrl=f.tag_xbrl,
+                    form_sec=f.form_sec,
+                    accession_number=f.accession_number,
+                    filed_at=f.filed_at,
+                    derivado=0,
+                    formula_derivacao=None,
+                    classe_dado="A",
+                    in_sample=_is_in_sample(f.filed_at, in_sample_cutoff),
+                    desvio_dias=cq.desvio_dias,
+                ),
             )
         return standalone_by_quarter, audit_raw_facts
 
@@ -428,29 +462,32 @@ def _normalize_single_tag_flows(
             except CalendarizationError:
                 continue
             direct_q_facts.append((f, cq))
-            standalone_by_quarter[cq.periodo] = NormalizedEdgarFact(
-                ticker=ticker,
-                cik=cik,
-                conceito=conceito,
-                frame_calendario=cq.frame_calendario,
-                ano_calendario=cq.ano,
-                trimestre_calendario=cq.trimestre,
-                tipo_periodo="Q",
-                data_inicio=f.start.isoformat(),
-                data_fim=f.end.isoformat(),
-                valor=f.valor,
-                unidade=f.unidade,
-                moeda=f.unidade if len(f.unidade) == 3 else "USD",
-                taxonomia=f.taxonomia,
-                tag_xbrl=f.tag_xbrl,
-                form_sec=f.form_sec,
-                accession_number=f.accession_number,
-                filed_at=f.filed_at,
-                derivado=0,
-                formula_derivacao=None,
-                classe_dado="A",
-                in_sample=_is_in_sample(f.filed_at, in_sample_cutoff),
-                desvio_dias=cq.desvio_dias,
+            _register_standalone(
+                cq.periodo,
+                NormalizedEdgarFact(
+                    ticker=ticker,
+                    cik=cik,
+                    conceito=conceito,
+                    frame_calendario=cq.frame_calendario,
+                    ano_calendario=cq.ano,
+                    trimestre_calendario=cq.trimestre,
+                    tipo_periodo="Q",
+                    data_inicio=f.start.isoformat(),
+                    data_fim=f.end.isoformat(),
+                    valor=f.valor,
+                    unidade=f.unidade,
+                    moeda=f.unidade if len(f.unidade) == 3 else "USD",
+                    taxonomia=f.taxonomia,
+                    tag_xbrl=f.tag_xbrl,
+                    form_sec=f.form_sec,
+                    accession_number=f.accession_number,
+                    filed_at=f.filed_at,
+                    derivado=0,
+                    formula_derivacao=None,
+                    classe_dado="A",
+                    in_sample=_is_in_sample(f.filed_at, in_sample_cutoff),
+                    desvio_dias=cq.desvio_dias,
+                ),
             )
         elif f.duration_kind == "YTD_6M":
             ytd_6m_facts.append(f)
@@ -554,35 +591,59 @@ def _normalize_single_tag_flows(
 
     # 2. Agrupa por início do ano fiscal (fy_start) para desacumulação YTD e derivação de Q4
     fy_starts: list[date] = []
-    buckets: dict[date, dict[str, Any]] = {}
+    buckets: dict[date, dict[str, list[RawPeriodFact]]] = {}
 
-    def _bucket_for(start_dt: date) -> dict[str, Any]:
+    def _bucket_for(start_dt: date) -> dict[str, list[RawPeriodFact]]:
         root = _cluster_fiscal_year_start(start_dt, fy_starts)
-        return buckets.setdefault(root, {"q1": None, "ytd_6m": None, "ytd_9m": None, "fy": None})
+        return buckets.setdefault(root, {"q1": [], "ytd_6m": [], "ytd_9m": [], "fy": []})
+
+    def _iter_aligned_pairs(
+        primary: list[RawPeriodFact], secondary: list[RawPeriodFact]
+    ) -> list[tuple[RawPeriodFact, RawPeriodFact]]:
+        """Emparelha vintages cronologicamente preservando alterações em qualquer componente."""
+        if not primary or not secondary:
+            return []
+        p_sorted = sorted(primary, key=lambda x: (x.filed_at, x.accession_number))
+        s_sorted = sorted(secondary, key=lambda x: (x.filed_at, x.accession_number))
+        dates = sorted({x.filed_at for x in p_sorted} | {x.filed_at for x in s_sorted})
+        pairs: list[tuple[RawPeriodFact, RawPeriodFact]] = []
+        for dt in dates:
+            p_avail = [x for x in p_sorted if x.filed_at <= dt]
+            s_avail = [x for x in s_sorted if x.filed_at <= dt]
+            if not p_avail or not s_avail:
+                continue
+            cand = (p_avail[-1], s_avail[-1])
+            if not pairs or pairs[-1] != cand:
+                pairs.append(cand)
+        return pairs
 
     for f in fy_facts:
         assert f.start is not None
-        _bucket_for(f.start)["fy"] = f
+        _bucket_for(f.start)["fy"].append(f)
     for f in ytd_9m_facts:
         assert f.start is not None
-        _bucket_for(f.start)["ytd_9m"] = f
+        _bucket_for(f.start)["ytd_9m"].append(f)
     for f in ytd_6m_facts:
         assert f.start is not None
-        _bucket_for(f.start)["ytd_6m"] = f
+        _bucket_for(f.start)["ytd_6m"].append(f)
 
     # Q1 fiscal é o fato Q cujo start coincide (±4 dias) com o início do ano fiscal
     for f, _cq in direct_q_facts:
         assert f.start is not None
         for root in list(fy_starts):
             if abs((f.start - root).days) <= 4:
-                buckets[root]["q1"] = f
+                buckets[root]["q1"].append(f)
                 break
 
     for fy_start, b in sorted(buckets.items()):
-        q1: RawPeriodFact | None = b["q1"]
-        ytd_6m: RawPeriodFact | None = b["ytd_6m"]
-        ytd_9m: RawPeriodFact | None = b["ytd_9m"]
-        fy: RawPeriodFact | None = b["fy"]
+        q1_list: list[RawPeriodFact] = sorted(b["q1"], key=lambda x: (x.filed_at, x.accession_number))
+        ytd_6m_list: list[RawPeriodFact] = sorted(b["ytd_6m"], key=lambda x: (x.filed_at, x.accession_number))
+        ytd_9m_list: list[RawPeriodFact] = sorted(b["ytd_9m"], key=lambda x: (x.filed_at, x.accession_number))
+        fy_list: list[RawPeriodFact] = sorted(b["fy"], key=lambda x: (x.filed_at, x.accession_number))
+
+        ytd_6m: RawPeriodFact | None = ytd_6m_list[-1] if ytd_6m_list else None
+        ytd_9m: RawPeriodFact | None = ytd_9m_list[-1] if ytd_9m_list else None
+        fy: RawPeriodFact | None = fy_list[-1] if fy_list else None
 
         is_sporadic_fin = conceito in SPORADIC_FINANCING_CONCEITOS
 
@@ -593,60 +654,70 @@ def _normalize_single_tag_flows(
             except CalendarizationError:
                 cq2 = None
             if cq2 is not None and cq2.periodo not in standalone_by_quarter:
-                if q1 is not None:
-                    q2_start = (q1.end + timedelta(days=1)).isoformat()
-                    filed_q2 = max(ytd_6m.filed_at, q1.filed_at)
-                    standalone_by_quarter[cq2.periodo] = NormalizedEdgarFact(
-                        ticker=ticker,
-                        cik=cik,
-                        conceito=conceito,
-                        frame_calendario=cq2.frame_calendario,
-                        ano_calendario=cq2.ano,
-                        trimestre_calendario=cq2.trimestre,
-                        tipo_periodo="Q",
-                        data_inicio=q2_start,
-                        data_fim=ytd_6m.end.isoformat(),
-                        valor=round(ytd_6m.valor - q1.valor, 6),
-                        unidade=ytd_6m.unidade,
-                        moeda=ytd_6m.unidade if len(ytd_6m.unidade) == 3 else "USD",
-                        taxonomia=ytd_6m.taxonomia,
-                        tag_xbrl=ytd_6m.tag_xbrl,
-                        form_sec=ytd_6m.form_sec,
-                        accession_number=ytd_6m.accession_number,
-                        filed_at=filed_q2,
-                        derivado=1,
-                        formula_derivacao="YTD_6M - Q1",
-                        classe_dado="B",
-                        in_sample=_is_in_sample(filed_q2, in_sample_cutoff),
-                        desvio_dias=cq2.desvio_dias,
-                    )
+                if q1_list:
+                    for y6, q1_v in _iter_aligned_pairs(ytd_6m_list, q1_list):
+                        q2_start = (q1_v.end + timedelta(days=1)).isoformat()
+                        filed_q2 = max(y6.filed_at, q1_v.filed_at)
+                        anchor_accn = y6.accession_number if y6.filed_at >= q1_v.filed_at else q1_v.accession_number
+                        anchor_form = y6.form_sec if y6.filed_at >= q1_v.filed_at else q1_v.form_sec
+                        _register_standalone(
+                            cq2.periodo,
+                            NormalizedEdgarFact(
+                                ticker=ticker,
+                                cik=cik,
+                                conceito=conceito,
+                                frame_calendario=cq2.frame_calendario,
+                                ano_calendario=cq2.ano,
+                                trimestre_calendario=cq2.trimestre,
+                                tipo_periodo="Q",
+                                data_inicio=q2_start,
+                                data_fim=y6.end.isoformat(),
+                                valor=round(y6.valor - q1_v.valor, 6),
+                                unidade=y6.unidade,
+                                moeda=y6.unidade if len(y6.unidade) == 3 else "USD",
+                                taxonomia=y6.taxonomia,
+                                tag_xbrl=y6.tag_xbrl,
+                                form_sec=anchor_form,
+                                accession_number=anchor_accn,
+                                filed_at=filed_q2,
+                                derivado=1,
+                                formula_derivacao="YTD_6M - Q1",
+                                classe_dado="B",
+                                in_sample=_is_in_sample(filed_q2, in_sample_cutoff),
+                                desvio_dias=cq2.desvio_dias,
+                            ),
+                        )
                 elif is_sporadic_fin:
                     # Fluxo esporádico de financiamento omitido no Q1 10-Q (ex.: emissão $0 no Q1)
                     q2_start = (fy_start + timedelta(days=90)).isoformat()
-                    standalone_by_quarter[cq2.periodo] = NormalizedEdgarFact(
-                        ticker=ticker,
-                        cik=cik,
-                        conceito=conceito,
-                        frame_calendario=cq2.frame_calendario,
-                        ano_calendario=cq2.ano,
-                        trimestre_calendario=cq2.trimestre,
-                        tipo_periodo="Q",
-                        data_inicio=q2_start,
-                        data_fim=ytd_6m.end.isoformat(),
-                        valor=round(ytd_6m.valor, 6),
-                        unidade=ytd_6m.unidade,
-                        moeda=ytd_6m.unidade if len(ytd_6m.unidade) == 3 else "USD",
-                        taxonomia=ytd_6m.taxonomia,
-                        tag_xbrl=ytd_6m.tag_xbrl,
-                        form_sec=ytd_6m.form_sec,
-                        accession_number=ytd_6m.accession_number,
-                        filed_at=ytd_6m.filed_at,
-                        derivado=1,
-                        formula_derivacao="YTD_6M - 0 (Q1 ausente)",
-                        classe_dado="B",
-                        in_sample=_is_in_sample(ytd_6m.filed_at, in_sample_cutoff),
-                        desvio_dias=cq2.desvio_dias,
-                    )
+                    for y6 in ytd_6m_list:
+                        _register_standalone(
+                            cq2.periodo,
+                            NormalizedEdgarFact(
+                                ticker=ticker,
+                                cik=cik,
+                                conceito=conceito,
+                                frame_calendario=cq2.frame_calendario,
+                                ano_calendario=cq2.ano,
+                                trimestre_calendario=cq2.trimestre,
+                                tipo_periodo="Q",
+                                data_inicio=q2_start,
+                                data_fim=y6.end.isoformat(),
+                                valor=round(y6.valor, 6),
+                                unidade=y6.unidade,
+                                moeda=y6.unidade if len(y6.unidade) == 3 else "USD",
+                                taxonomia=y6.taxonomia,
+                                tag_xbrl=y6.tag_xbrl,
+                                form_sec=y6.form_sec,
+                                accession_number=y6.accession_number,
+                                filed_at=y6.filed_at,
+                                derivado=1,
+                                formula_derivacao="YTD_6M - 0 (Q1 ausente)",
+                                classe_dado="B",
+                                in_sample=_is_in_sample(y6.filed_at, in_sample_cutoff),
+                                desvio_dias=cq2.desvio_dias,
+                            ),
+                        )
 
         # Derivação Q3 = 9M - 6M (ou fallback 9M - (Q1 + Q2))
         if ytd_9m is not None:
@@ -655,43 +726,15 @@ def _normalize_single_tag_flows(
             except CalendarizationError:
                 cq3 = None
             if cq3 is not None and cq3.periodo not in standalone_by_quarter:
-                if ytd_6m is not None:
-                    q3_start = (ytd_6m.end + timedelta(days=1)).isoformat()
-                    filed_q3 = max(ytd_9m.filed_at, ytd_6m.filed_at)
-                    standalone_by_quarter[cq3.periodo] = NormalizedEdgarFact(
-                        ticker=ticker,
-                        cik=cik,
-                        conceito=conceito,
-                        frame_calendario=cq3.frame_calendario,
-                        ano_calendario=cq3.ano,
-                        trimestre_calendario=cq3.trimestre,
-                        tipo_periodo="Q",
-                        data_inicio=q3_start,
-                        data_fim=ytd_9m.end.isoformat(),
-                        valor=round(ytd_9m.valor - ytd_6m.valor, 6),
-                        unidade=ytd_9m.unidade,
-                        moeda=ytd_9m.unidade if len(ytd_9m.unidade) == 3 else "USD",
-                        taxonomia=ytd_9m.taxonomia,
-                        tag_xbrl=ytd_9m.tag_xbrl,
-                        form_sec=ytd_9m.form_sec,
-                        accession_number=ytd_9m.accession_number,
-                        filed_at=filed_q3,
-                        derivado=1,
-                        formula_derivacao="YTD_9M - YTD_6M",
-                        classe_dado="B",
-                        in_sample=_is_in_sample(filed_q3, in_sample_cutoff),
-                        desvio_dias=cq3.desvio_dias,
-                    )
-                else:
-                    prev2 = previous_quarters(cq3.periodo, count=3)
-                    p_q1, p_q2 = prev2[0], prev2[1]
-                    if p_q1 in standalone_by_quarter and p_q2 in standalone_by_quarter:
-                        f_q1 = standalone_by_quarter[p_q1]
-                        f_q2 = standalone_by_quarter[p_q2]
-                        if f_q1.data_inicio and abs((parse_iso_date(f_q1.data_inicio) - fy_start).days) <= 4:
-                            filed_q3 = max(ytd_9m.filed_at, f_q1.filed_at, f_q2.filed_at)
-                            q3_start = (parse_iso_date(f_q2.data_fim) + timedelta(days=1)).isoformat()
-                            standalone_by_quarter[cq3.periodo] = NormalizedEdgarFact(
+                if ytd_6m_list:
+                    for y9, y6 in _iter_aligned_pairs(ytd_9m_list, ytd_6m_list):
+                        q3_start = (y6.end + timedelta(days=1)).isoformat()
+                        filed_q3 = max(y9.filed_at, y6.filed_at)
+                        anchor_accn = y9.accession_number if y9.filed_at >= y6.filed_at else y6.accession_number
+                        anchor_form = y9.form_sec if y9.filed_at >= y6.filed_at else y6.form_sec
+                        _register_standalone(
+                            cq3.periodo,
+                            NormalizedEdgarFact(
                                 ticker=ticker,
                                 cik=cik,
                                 conceito=conceito,
@@ -700,21 +743,59 @@ def _normalize_single_tag_flows(
                                 trimestre_calendario=cq3.trimestre,
                                 tipo_periodo="Q",
                                 data_inicio=q3_start,
-                                data_fim=ytd_9m.end.isoformat(),
-                                valor=round(ytd_9m.valor - (f_q1.valor + f_q2.valor), 6),
-                                unidade=ytd_9m.unidade,
-                                moeda=ytd_9m.unidade if len(ytd_9m.unidade) == 3 else "USD",
-                                taxonomia=ytd_9m.taxonomia,
-                                tag_xbrl=ytd_9m.tag_xbrl,
-                                form_sec=ytd_9m.form_sec,
-                                accession_number=ytd_9m.accession_number,
+                                data_fim=y9.end.isoformat(),
+                                valor=round(y9.valor - y6.valor, 6),
+                                unidade=y9.unidade,
+                                moeda=y9.unidade if len(y9.unidade) == 3 else "USD",
+                                taxonomia=y9.taxonomia,
+                                tag_xbrl=y9.tag_xbrl,
+                                form_sec=anchor_form,
+                                accession_number=anchor_accn,
                                 filed_at=filed_q3,
                                 derivado=1,
-                                formula_derivacao="YTD_9M - (Q1 + Q2)",
+                                formula_derivacao="YTD_9M - YTD_6M",
                                 classe_dado="B",
                                 in_sample=_is_in_sample(filed_q3, in_sample_cutoff),
                                 desvio_dias=cq3.desvio_dias,
-                            )
+                            ),
+                        )
+                else:
+                    prev2 = previous_quarters(cq3.periodo, count=3)
+                    p_q1, p_q2 = prev2[0], prev2[1]
+                    if p_q1 in standalone_by_quarter and p_q2 in standalone_by_quarter:
+                        f_q1 = standalone_by_quarter[p_q1]
+                        f_q2 = standalone_by_quarter[p_q2]
+                        if f_q1.data_inicio and abs((parse_iso_date(f_q1.data_inicio) - fy_start).days) <= 4:
+                            for y9 in ytd_9m_list:
+                                filed_q3 = max(y9.filed_at, f_q1.filed_at, f_q2.filed_at)
+                                q3_start = (parse_iso_date(f_q2.data_fim) + timedelta(days=1)).isoformat()
+                                _register_standalone(
+                                    cq3.periodo,
+                                    NormalizedEdgarFact(
+                                        ticker=ticker,
+                                        cik=cik,
+                                        conceito=conceito,
+                                        frame_calendario=cq3.frame_calendario,
+                                        ano_calendario=cq3.ano,
+                                        trimestre_calendario=cq3.trimestre,
+                                        tipo_periodo="Q",
+                                        data_inicio=q3_start,
+                                        data_fim=y9.end.isoformat(),
+                                        valor=round(y9.valor - (f_q1.valor + f_q2.valor), 6),
+                                        unidade=y9.unidade,
+                                        moeda=y9.unidade if len(y9.unidade) == 3 else "USD",
+                                        taxonomia=y9.taxonomia,
+                                        tag_xbrl=y9.tag_xbrl,
+                                        form_sec=y9.form_sec,
+                                        accession_number=y9.accession_number,
+                                        filed_at=filed_q3,
+                                        derivado=1,
+                                        formula_derivacao="YTD_9M - (Q1 + Q2)",
+                                        classe_dado="B",
+                                        in_sample=_is_in_sample(filed_q3, in_sample_cutoff),
+                                        desvio_dias=cq3.desvio_dias,
+                                    ),
+                                )
                     elif is_sporadic_fin:
                         prior_vals = [
                             standalone_by_quarter[p].valor
@@ -722,30 +803,34 @@ def _normalize_single_tag_flows(
                             if p in standalone_by_quarter
                         ]
                         q3_start = (fy_start + timedelta(days=180)).isoformat()
-                        standalone_by_quarter[cq3.periodo] = NormalizedEdgarFact(
-                            ticker=ticker,
-                            cik=cik,
-                            conceito=conceito,
-                            frame_calendario=cq3.frame_calendario,
-                            ano_calendario=cq3.ano,
-                            trimestre_calendario=cq3.trimestre,
-                            tipo_periodo="Q",
-                            data_inicio=q3_start,
-                            data_fim=ytd_9m.end.isoformat(),
-                            valor=round(ytd_9m.valor - sum(prior_vals), 6),
-                            unidade=ytd_9m.unidade,
-                            moeda=ytd_9m.unidade if len(ytd_9m.unidade) == 3 else "USD",
-                            taxonomia=ytd_9m.taxonomia,
-                            tag_xbrl=ytd_9m.tag_xbrl,
-                            form_sec=ytd_9m.form_sec,
-                            accession_number=ytd_9m.accession_number,
-                            filed_at=ytd_9m.filed_at,
-                            derivado=1,
-                            formula_derivacao="YTD_9M - prior_Q (ausentes=0)",
-                            classe_dado="B",
-                            in_sample=_is_in_sample(ytd_9m.filed_at, in_sample_cutoff),
-                            desvio_dias=cq3.desvio_dias,
-                        )
+                        for y9 in ytd_9m_list:
+                            _register_standalone(
+                                cq3.periodo,
+                                NormalizedEdgarFact(
+                                    ticker=ticker,
+                                    cik=cik,
+                                    conceito=conceito,
+                                    frame_calendario=cq3.frame_calendario,
+                                    ano_calendario=cq3.ano,
+                                    trimestre_calendario=cq3.trimestre,
+                                    tipo_periodo="Q",
+                                    data_inicio=q3_start,
+                                    data_fim=y9.end.isoformat(),
+                                    valor=round(y9.valor - sum(prior_vals), 6),
+                                    unidade=y9.unidade,
+                                    moeda=y9.unidade if len(y9.unidade) == 3 else "USD",
+                                    taxonomia=y9.taxonomia,
+                                    tag_xbrl=y9.tag_xbrl,
+                                    form_sec=y9.form_sec,
+                                    accession_number=y9.accession_number,
+                                    filed_at=y9.filed_at,
+                                    derivado=1,
+                                    formula_derivacao="YTD_9M - prior_Q (ausentes=0)",
+                                    classe_dado="B",
+                                    in_sample=_is_in_sample(y9.filed_at, in_sample_cutoff),
+                                    desvio_dias=cq3.desvio_dias,
+                                ),
+                            )
 
         # Derivação Q4 = FY - 9M (preferencial) ou fallback FY - (Q1 + Q2 + Q3)
         if derivar_q4 and fy is not None:
@@ -754,41 +839,15 @@ def _normalize_single_tag_flows(
             except CalendarizationError:
                 cq4 = None
             if cq4 is not None and cq4.periodo not in standalone_by_quarter:
-                if ytd_9m is not None:
-                    q4_start = (ytd_9m.end + timedelta(days=1)).isoformat()
-                    filed_q4 = max(fy.filed_at, ytd_9m.filed_at)
-                    standalone_by_quarter[cq4.periodo] = NormalizedEdgarFact(
-                        ticker=ticker,
-                        cik=cik,
-                        conceito=conceito,
-                        frame_calendario=cq4.frame_calendario,
-                        ano_calendario=cq4.ano,
-                        trimestre_calendario=cq4.trimestre,
-                        tipo_periodo="Q",
-                        data_inicio=q4_start,
-                        data_fim=fy.end.isoformat(),
-                        valor=round(fy.valor - ytd_9m.valor, 6),
-                        unidade=fy.unidade,
-                        moeda=fy.unidade if len(fy.unidade) == 3 else "USD",
-                        taxonomia=fy.taxonomia,
-                        tag_xbrl=fy.tag_xbrl,
-                        form_sec=fy.form_sec,
-                        accession_number=fy.accession_number,
-                        filed_at=filed_q4,
-                        derivado=1,
-                        formula_derivacao="FY - YTD_9M",
-                        classe_dado="B",
-                        in_sample=_is_in_sample(filed_q4, in_sample_cutoff),
-                        desvio_dias=cq4.desvio_dias,
-                    )
-                else:
-                    prev3 = previous_quarters(cq4.periodo, count=4)[:3]
-                    if all(p in standalone_by_quarter for p in prev3):
-                        f1, f2, f3 = (standalone_by_quarter[p] for p in prev3)
-                        if f1.data_inicio and abs((parse_iso_date(f1.data_inicio) - fy_start).days) <= 4:
-                            filed_q4 = max(fy.filed_at, f1.filed_at, f2.filed_at, f3.filed_at)
-                            q4_start = (parse_iso_date(f3.data_fim) + timedelta(days=1)).isoformat()
-                            standalone_by_quarter[cq4.periodo] = NormalizedEdgarFact(
+                if ytd_9m_list:
+                    for fy_v, y9 in _iter_aligned_pairs(fy_list, ytd_9m_list):
+                        q4_start = (y9.end + timedelta(days=1)).isoformat()
+                        filed_q4 = max(fy_v.filed_at, y9.filed_at)
+                        anchor_accn = fy_v.accession_number if fy_v.filed_at >= y9.filed_at else y9.accession_number
+                        anchor_form = fy_v.form_sec if fy_v.filed_at >= y9.filed_at else y9.form_sec
+                        _register_standalone(
+                            cq4.periodo,
+                            NormalizedEdgarFact(
                                 ticker=ticker,
                                 cik=cik,
                                 conceito=conceito,
@@ -797,21 +856,57 @@ def _normalize_single_tag_flows(
                                 trimestre_calendario=cq4.trimestre,
                                 tipo_periodo="Q",
                                 data_inicio=q4_start,
-                                data_fim=fy.end.isoformat(),
-                                valor=round(fy.valor - (f1.valor + f2.valor + f3.valor), 6),
-                                unidade=fy.unidade,
-                                moeda=fy.unidade if len(fy.unidade) == 3 else "USD",
-                                taxonomia=fy.taxonomia,
-                                tag_xbrl=fy.tag_xbrl,
-                                form_sec=fy.form_sec,
-                                accession_number=fy.accession_number,
+                                data_fim=fy_v.end.isoformat(),
+                                valor=round(fy_v.valor - y9.valor, 6),
+                                unidade=fy_v.unidade,
+                                moeda=fy_v.unidade if len(fy_v.unidade) == 3 else "USD",
+                                taxonomia=fy_v.taxonomia,
+                                tag_xbrl=fy_v.tag_xbrl,
+                                form_sec=anchor_form,
+                                accession_number=anchor_accn,
                                 filed_at=filed_q4,
                                 derivado=1,
-                                formula_derivacao="FY - (Q1 + Q2 + Q3)",
+                                formula_derivacao="FY - YTD_9M",
                                 classe_dado="B",
                                 in_sample=_is_in_sample(filed_q4, in_sample_cutoff),
                                 desvio_dias=cq4.desvio_dias,
-                            )
+                            ),
+                        )
+                else:
+                    prev3 = previous_quarters(cq4.periodo, count=4)[:3]
+                    if all(p in standalone_by_quarter for p in prev3):
+                        f1, f2, f3 = (standalone_by_quarter[p] for p in prev3)
+                        if f1.data_inicio and abs((parse_iso_date(f1.data_inicio) - fy_start).days) <= 4:
+                            for fy_v in fy_list:
+                                filed_q4 = max(fy_v.filed_at, f1.filed_at, f2.filed_at, f3.filed_at)
+                                q4_start = (parse_iso_date(f3.data_fim) + timedelta(days=1)).isoformat()
+                                _register_standalone(
+                                    cq4.periodo,
+                                    NormalizedEdgarFact(
+                                        ticker=ticker,
+                                        cik=cik,
+                                        conceito=conceito,
+                                        frame_calendario=cq4.frame_calendario,
+                                        ano_calendario=cq4.ano,
+                                        trimestre_calendario=cq4.trimestre,
+                                        tipo_periodo="Q",
+                                        data_inicio=q4_start,
+                                        data_fim=fy_v.end.isoformat(),
+                                        valor=round(fy_v.valor - (f1.valor + f2.valor + f3.valor), 6),
+                                        unidade=fy_v.unidade,
+                                        moeda=fy_v.unidade if len(fy_v.unidade) == 3 else "USD",
+                                        taxonomia=fy_v.taxonomia,
+                                        tag_xbrl=fy_v.tag_xbrl,
+                                        form_sec=fy_v.form_sec,
+                                        accession_number=fy_v.accession_number,
+                                        filed_at=filed_q4,
+                                        derivado=1,
+                                        formula_derivacao="FY - (Q1 + Q2 + Q3)",
+                                        classe_dado="B",
+                                        in_sample=_is_in_sample(filed_q4, in_sample_cutoff),
+                                        desvio_dias=cq4.desvio_dias,
+                                    ),
+                                )
                     elif is_sporadic_fin:
                         prior_vals = [
                             standalone_by_quarter[p].valor
@@ -819,31 +914,35 @@ def _normalize_single_tag_flows(
                             if p in standalone_by_quarter
                         ]
                         q4_start = (fy_start + timedelta(days=270)).isoformat()
-                        formula = "FY_ZERO" if fy.valor == 0.0 and not prior_vals else "FY - prior_Q (ausentes=0)"
-                        standalone_by_quarter[cq4.periodo] = NormalizedEdgarFact(
-                            ticker=ticker,
-                            cik=cik,
-                            conceito=conceito,
-                            frame_calendario=cq4.frame_calendario,
-                            ano_calendario=cq4.ano,
-                            trimestre_calendario=cq4.trimestre,
-                            tipo_periodo="Q",
-                            data_inicio=q4_start,
-                            data_fim=fy.end.isoformat(),
-                            valor=round(fy.valor - sum(prior_vals), 6),
-                            unidade=fy.unidade,
-                            moeda=fy.unidade if len(fy.unidade) == 3 else "USD",
-                            taxonomia=fy.taxonomia,
-                            tag_xbrl=fy.tag_xbrl,
-                            form_sec=fy.form_sec,
-                            accession_number=fy.accession_number,
-                            filed_at=fy.filed_at,
-                            derivado=1,
-                            formula_derivacao=formula,
-                            classe_dado="B",
-                            in_sample=_is_in_sample(fy.filed_at, in_sample_cutoff),
-                            desvio_dias=cq4.desvio_dias,
-                        )
+                        for fy_v in fy_list:
+                            formula = "FY_ZERO" if fy_v.valor == 0.0 and not prior_vals else "FY - prior_Q (ausentes=0)"
+                            _register_standalone(
+                                cq4.periodo,
+                                NormalizedEdgarFact(
+                                    ticker=ticker,
+                                    cik=cik,
+                                    conceito=conceito,
+                                    frame_calendario=cq4.frame_calendario,
+                                    ano_calendario=cq4.ano,
+                                    trimestre_calendario=cq4.trimestre,
+                                    tipo_periodo="Q",
+                                    data_inicio=q4_start,
+                                    data_fim=fy_v.end.isoformat(),
+                                    valor=round(fy_v.valor - sum(prior_vals), 6),
+                                    unidade=fy_v.unidade,
+                                    moeda=fy_v.unidade if len(fy_v.unidade) == 3 else "USD",
+                                    taxonomia=fy_v.taxonomia,
+                                    tag_xbrl=fy_v.tag_xbrl,
+                                    form_sec=fy_v.form_sec,
+                                    accession_number=fy_v.accession_number,
+                                    filed_at=fy_v.filed_at,
+                                    derivado=1,
+                                    formula_derivacao=formula,
+                                    classe_dado="B",
+                                    in_sample=_is_in_sample(fy_v.filed_at, in_sample_cutoff),
+                                    desvio_dias=cq4.desvio_dias,
+                                ),
+                            )
 
     return standalone_by_quarter, audit_raw_facts
 
@@ -872,8 +971,9 @@ def normalize_concept_from_companyfacts(
     """
     min_idx = quarter_to_index(*parse_quarter_str(min_periodo))
     merged_q: dict[str, NormalizedEdgarFact] = {}
-    merged_audit: dict[tuple[str, str, str], NormalizedEdgarFact] = {}
-    combined_raw_by_period: dict[tuple[date | None, date, str], RawPeriodFact] = {}
+    merged_audit: dict[tuple[str, str, str, int, str], NormalizedEdgarFact] = {}
+    covered_audit_slots: set[tuple[str, str, str]] = set()
+    combined_raw_by_period: dict[tuple[date | None, date, str], list[RawPeriodFact]] = {}
 
     sorted_specs = sorted(tag_specs, key=lambda s: s.prioridade)
 
@@ -882,10 +982,12 @@ def normalize_concept_from_companyfacts(
         if not raw_facts:
             continue
 
+        by_pkey: dict[tuple[date | None, date, str], list[RawPeriodFact]] = {}
         for rf in raw_facts:
-            pkey = (rf.start, rf.end, rf.duration_kind)
+            by_pkey.setdefault((rf.start, rf.end, rf.duration_kind), []).append(rf)
+        for pkey, vlist in by_pkey.items():
             if pkey not in combined_raw_by_period:
-                combined_raw_by_period[pkey] = rf
+                combined_raw_by_period[pkey] = vlist
 
         q_map, audit_list = _normalize_single_tag_flows(
             raw_facts,
@@ -898,19 +1000,32 @@ def normalize_concept_from_companyfacts(
             in_sample_cutoff=in_sample_cutoff,
         )
 
+        newly_covered_q: set[str] = set()
         for periodo, fact in q_map.items():
             if periodo not in merged_q:
                 merged_q[periodo] = fact
+                newly_covered_q.add(periodo)
 
+        newly_covered_audit: set[tuple[str, str, str]] = set()
         for af in audit_list:
-            akey = (af.frame_calendario, af.tipo_periodo, af.data_fim)
+            if af.tipo_periodo == "Q":
+                if af.periodo not in newly_covered_q:
+                    continue
+            else:
+                slot = (af.frame_calendario, af.tipo_periodo, af.data_fim)
+                if slot in covered_audit_slots:
+                    continue
+                newly_covered_audit.add(slot)
+            akey = (af.frame_calendario, af.tipo_periodo, af.data_fim, af.derivado, af.accession_number)
             if akey not in merged_audit:
                 merged_audit[akey] = af
+        covered_audit_slots.update(newly_covered_audit)
 
     # Fallback cruzado entre tags somente para trimestres ainda ausentes
     if len(sorted_specs) > 1 and combined_raw_by_period:
+        flattened_raw = [rf for vlist in combined_raw_by_period.values() for rf in vlist]
         fallback_q, fallback_audit = _normalize_single_tag_flows(
-            list(combined_raw_by_period.values()),
+            flattened_raw,
             ticker=ticker,
             cik=cik,
             conceito=conceito,
@@ -919,13 +1034,25 @@ def normalize_concept_from_companyfacts(
             max_desvio_dias=max_desvio_dias,
             in_sample_cutoff=in_sample_cutoff,
         )
+        newly_covered_fb_q: set[str] = set()
         for periodo, fact in fallback_q.items():
             if periodo not in merged_q:
                 merged_q[periodo] = fact
+                newly_covered_fb_q.add(periodo)
+        newly_covered_fb_audit: set[tuple[str, str, str]] = set()
         for af in fallback_audit:
-            akey = (af.frame_calendario, af.tipo_periodo, af.data_fim)
+            if af.tipo_periodo == "Q":
+                if af.periodo not in newly_covered_fb_q:
+                    continue
+            else:
+                slot = (af.frame_calendario, af.tipo_periodo, af.data_fim)
+                if slot in covered_audit_slots:
+                    continue
+                newly_covered_fb_audit.add(slot)
+            akey = (af.frame_calendario, af.tipo_periodo, af.data_fim, af.derivado, af.accession_number)
             if akey not in merged_audit:
                 merged_audit[akey] = af
+        covered_audit_slots.update(newly_covered_fb_audit)
 
     # Filtra a partir de min_periodo (mantendo >= 2020Q1 para TTM completo a partir de 2021Q1)
     filtered_q = {
@@ -946,7 +1073,9 @@ def normalize_concept_from_companyfacts(
             and quarter_to_index(af.ano_calendario, af.trimestre_calendario) >= min_idx
         )
     ]
-    filtered_audit.sort(key=lambda f: (f.ano_calendario, f.trimestre_calendario or 0, f.tipo_periodo))
+    filtered_audit.sort(
+        key=lambda f: (f.ano_calendario, f.trimestre_calendario or 0, f.tipo_periodo, f.filed_at, f.accession_number)
+    )
     return filtered_q, filtered_audit
 
 

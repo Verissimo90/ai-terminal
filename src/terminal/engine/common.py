@@ -267,7 +267,7 @@ def load_pit_financial_bundle(
         FROM inputs_manuais
         WHERE data_publicacao IS NOT NULL
           AND SUBSTR(data_publicacao, 1, 10) <= ?
-        ORDER BY categoria ASC, entidade ASC, metrica ASC, periodo ASC, registrado_em DESC, id DESC
+        ORDER BY categoria ASC, entidade ASC, metrica ASC, periodo ASC, SUBSTR(data_publicacao, 1, 10) DESC, registrado_em DESC, id DESC
         """,
         (ref_iso,),
     ).fetchall()

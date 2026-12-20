@@ -263,8 +263,17 @@ def insert_edgar_facts(
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """
 
+    ordered_facts = sorted(
+        facts,
+        key=lambda f: (
+            str(f.filed_at or ""),
+            1 if str(f.form_sec or "").upper().endswith("/A") else 0,
+            str(f.accession_number or ""),
+        ),
+    )
+
     with transaction(conn):
-        for f in facts:
+        for f in ordered_facts:
             cur = conn.execute(
                 sql,
                 (
@@ -405,8 +414,9 @@ def ingest_hyperscalers_edgar(
                         in_sample_cutoff=in_sample_cutoff,
                     )
                     concepts_q[conceito] = q_map
-                    if persist_raw_audit:
-                        all_audit_facts.extend(audit_list)
+                    for af in audit_list:
+                        if persist_raw_audit or af.tipo_periodo == "Q":
+                            all_audit_facts.append(af)
 
                 enriched_q, quality_notes = build_derived_issuer_facts(
                     ticker=ticker,
@@ -429,8 +439,7 @@ def ingest_hyperscalers_edgar(
                 facts_to_insert: list[NormalizedEdgarFact] = []
                 for q_map in enriched_q.values():
                     facts_to_insert.extend(q_map.values())
-                if persist_raw_audit:
-                    facts_to_insert.extend(all_audit_facts)
+                facts_to_insert.extend(all_audit_facts)
 
                 ins, ign = insert_edgar_facts(conn, facts_to_insert, run_id=run_id)
                 total_inserted += ins
@@ -656,8 +665,9 @@ def ingest_all_edgar_issuers(
                     if q_map:
                         last_fact = q_map[sorted(q_map.keys(), key=lambda p: quarter_to_index(*parse_quarter_str(p)))[-1]]
                         tags_usadas[conceito] = last_fact.tag_xbrl
-                    if persist_raw_audit:
-                        all_audit_facts.extend(audit_list)
+                    for af in audit_list:
+                        if persist_raw_audit or af.tipo_periodo == "Q":
+                            all_audit_facts.append(af)
 
                 enriched_q, quality_notes = build_derived_issuer_facts(
                     ticker=ticker,
@@ -680,8 +690,7 @@ def ingest_all_edgar_issuers(
                 facts_to_insert: list[NormalizedEdgarFact] = []
                 for q_map in enriched_q.values():
                     facts_to_insert.extend(q_map.values())
-                if persist_raw_audit:
-                    facts_to_insert.extend(all_audit_facts)
+                facts_to_insert.extend(all_audit_facts)
 
                 ins, ign = insert_edgar_facts(conn, facts_to_insert, run_id=run_id)
                 total_inserted += ins

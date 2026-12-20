@@ -433,3 +433,124 @@ def test_cli_parser_update_mvp1() -> None:
     assert args.skip_stooq is True
     assert args.skip_prices is False
     assert args.skip_edgar is False
+
+
+def test_b1_3_pit_restatements_edgar_and_manual_inputs(tmp_path: Path) -> None:
+    """B1_3_PIT_RESTATEMENTS (F-04): preserva vintages distintos e respeita data_publicacao em PIT."""
+    from terminal.db import pit_select_financeiro
+    from terminal.ingest.edgar import insert_edgar_facts
+    from terminal.ingest.manual import sync_manual_inputs_with_fx
+
+    cf = _make_companyfacts(
+        "Microsoft Corporation",
+        {
+            "Revenues": [
+                _fact("2023-07-01", "2023-09-30", 56.5e9, form="10-Q", filed="2023-10-24", accn="msft-2023q3-orig"),
+                # Comparativo repetido com mesmo valor não deve gerar novo vintage
+                _fact("2023-07-01", "2023-09-30", 56.5e9, form="10-Q", filed="2024-01-30", accn="msft-2023q3-rep"),
+                # Restatement posterior com valor diferente além de tol deve ser preservado como novo vintage
+                _fact("2023-07-01", "2023-09-30", 57.0e9, form="10-Q/A", filed="2024-10-30", accn="msft-2023q3-rest"),
+                # Comparativo repetido do valor revisado preserva filed do restatement
+                _fact("2023-07-01", "2023-09-30", 57.0e9, form="10-Q", filed="2025-10-30", accn="msft-2023q3-rest-rep"),
+            ]
+        },
+    )
+    specs = [TagSpec(1, "us-gaap", "Revenues", "USD")]
+    q_map, audit_list = normalize_concept_from_companyfacts(
+        cf,
+        ticker="MSFT",
+        cik="0000789019",
+        conceito="receita_total",
+        tag_specs=specs,
+        tipo_fluxo="FLUXO_TRIMESTRAL",
+        derivar_q4=False,
+        min_periodo="2020Q1",
+    )
+
+    # Autoritativo em q_map é o restatement mais recente com o filed mais antigo desse valor
+    assert q_map["2023Q3"].valor == pytest.approx(57.0e9)
+    assert q_map["2023Q3"].filed_at == "2024-10-30"
+
+    # Vintage pré-restatement precisa ser preservado para persistência em fatos_edgar
+    q_vintages = [f for f in audit_list if f.tipo_periodo == "Q" and f.periodo == "2023Q3"]
+    assert len(q_vintages) == 1
+    assert q_vintages[0].valor == pytest.approx(56.5e9)
+    assert q_vintages[0].filed_at == "2023-10-24"
+
+    db_file = tmp_path / "b1_3_pit.db"
+    conn = init_db(db_path=db_file)
+    try:
+        all_facts = list(q_map.values()) + list(audit_list)
+        ins, _ = insert_edgar_facts(conn, all_facts)
+        assert ins == 2
+
+        # Antes do filing original: nada visível
+        pre = pit_select_financeiro(conn, "2023-10-23", tickers=["MSFT"], conceitos=["receita_total"])
+        assert pre == []
+
+        # Entre filing original e restatement: retorna valor original
+        mid = pit_select_financeiro(conn, "2024-05-01", tickers=["MSFT"], conceitos=["receita_total"])
+        assert len(mid) == 1
+        assert mid[0]["valor"] == pytest.approx(56.5e9)
+        assert mid[0]["data_publicacao"] == "2023-10-24"
+
+        # Após restatement: retorna valor revisado
+        post = pit_select_financeiro(conn, "2024-11-01", tickers=["MSFT"], conceitos=["receita_total"])
+        assert len(post) == 1
+        assert post[0]["valor"] == pytest.approx(57.0e9)
+        assert post[0]["data_publicacao"] == "2024-10-30"
+
+        # View atual deve refletir o valor revisado mais recente
+        atual = conn.execute(
+            "SELECT valor, filed_at FROM vw_fatos_edgar_atuais WHERE ticker='MSFT' AND conceito='receita_total' AND frame_calendario='CY2023Q3'"
+        ).fetchone()
+        assert atual is not None
+        assert float(atual["valor"]) == pytest.approx(57.0e9)
+
+        # Recoletar filing antigo com coletado_em mais novo NÃO pode sobrescrever revisão posterior em PIT
+        conn.execute(
+            """
+            INSERT INTO fatos_edgar (
+                ticker, cik, conceito, frame_calendario, ano_calendario, trimestre_calendario,
+                tipo_periodo, data_inicio, data_fim, valor, unidade, moeda, taxonomia, tag_xbrl,
+                form_sec, accession_number, filed_at, derivado, formula_derivacao,
+                classe_dado, in_sample, run_id, coletado_em
+            ) VALUES (
+                'MSFT', '0000789019', 'receita_total', 'CY2023Q3', 2023, 3,
+                'Q', '2023-07-01', '2023-09-30', 56500000000.0, 'USD', 'USD', 'us-gaap', 'Revenues',
+                '10-Q', 'msft-2023q3-orig-recollected', '2023-10-24', 0, NULL,
+                'A', 1, NULL, '2026-12-31T23:59:59Z'
+            )
+            """
+        )
+        conn.commit()
+        post_after_recollect = pit_select_financeiro(conn, "2024-11-01", tickers=["MSFT"], conceitos=["receita_total"])
+        assert len(post_after_recollect) == 1
+        assert post_after_recollect[0]["valor"] == pytest.approx(57.0e9)
+        assert post_after_recollect[0]["data_publicacao"] == "2024-10-30"
+
+        # Parte 2: manual_inputs.yaml MSFT 2023Q3 / 2024Q1 / 2024Q2 original vs recast (2024-10-30)
+        sync_manual_inputs_with_fx(conn, log_missing_fx=False)
+        pre_recast = {
+            r["periodo"]: r
+            for r in pit_select_financeiro(conn, "2024-08-15", tickers=["MSFT"], conceitos=["receita_nuvem"])
+        }
+        assert pre_recast["2023Q3"]["valor"] == pytest.approx(31.8e9)
+        assert pre_recast["2023Q3"]["data_publicacao"] == "2023-10-24"
+        assert pre_recast["2024Q1"]["valor"] == pytest.approx(35.1e9)
+        assert pre_recast["2024Q1"]["data_publicacao"] == "2024-04-25"
+        assert pre_recast["2024Q2"]["valor"] == pytest.approx(36.8e9)
+        assert pre_recast["2024Q2"]["data_publicacao"] == "2024-07-30"
+
+        post_recast = {
+            r["periodo"]: r
+            for r in pit_select_financeiro(conn, "2024-11-01", tickers=["MSFT"], conceitos=["receita_nuvem"])
+        }
+        assert post_recast["2023Q3"]["valor"] == pytest.approx(31.9e9)
+        assert post_recast["2023Q3"]["data_publicacao"] == "2024-10-30"
+        assert post_recast["2024Q1"]["valor"] == pytest.approx(35.2e9)
+        assert post_recast["2024Q1"]["data_publicacao"] == "2024-10-30"
+        assert post_recast["2024Q2"]["valor"] == pytest.approx(36.9e9)
+        assert post_recast["2024Q2"]["data_publicacao"] == "2024-10-30"
+    finally:
+        conn.close()

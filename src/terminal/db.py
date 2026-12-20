@@ -758,7 +758,7 @@ def pit_select_financeiro(
                 *,
                 ROW_NUMBER() OVER (
                     PARTITION BY ticker, conceito, periodo
-                    ORDER BY prioridade_fonte ASC, coletado_em DESC, row_id DESC
+                    ORDER BY prioridade_fonte ASC, SUBSTR(data_publicacao, 1, 10) DESC, coletado_em DESC, row_id DESC
                 ) AS rn
             FROM unificado
         )
