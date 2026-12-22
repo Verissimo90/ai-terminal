@@ -154,6 +154,42 @@ def _checkpoint_and_strip_sidecars(tmp_db: Path) -> None:
             p.unlink()
 
 
+def _extract_step_error(returncode: int, stdout: str, stderr: str) -> str:
+    """Extrai detalhe legível de erro de um subcomando CLI (com suporte ao envelope JSON quant.cli.v1)."""
+    out_clean = stdout.strip()
+    if out_clean:
+        try:
+            parsed = json.loads(out_clean)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict):
+            errors = parsed.get("errors")
+            if isinstance(errors, list) and errors:
+                first = errors[0]
+                if isinstance(first, dict):
+                    detail = str(first.get("detail") or "").strip()
+                    if detail:
+                        return detail
+                    code = str(first.get("code") or "").strip()
+                    if code:
+                        return code
+                elif first is not None and str(first).strip():
+                    return str(first).strip()
+            err_msg = str(parsed.get("error") or "").strip()
+            if err_msg:
+                return err_msg
+
+    err_lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+    if err_lines:
+        return err_lines[-1]
+
+    out_lines = [line.strip() for line in stdout.splitlines() if line.strip()]
+    if out_lines:
+        return out_lines[-1]
+
+    return f"exit_code={returncode}"
+
+
 def _run_cli_step(name: str, cli_args: list[str]) -> tuple[dict[str, Any], str]:
     cmd = [sys.executable, "-m", "terminal.cli", *cli_args]
     env = {**os.environ, "PYTHONPATH": "src"}
@@ -182,9 +218,7 @@ def _run_cli_step(name: str, cli_args: list[str]) -> tuple[dict[str, Any], str]:
     }
     err_tail = ""
     if proc.returncode != 0:
-        combined = "\n".join(p for p in [proc.stderr.strip(), proc.stdout.strip()] if p).strip()
-        lines = combined.splitlines()
-        err_tail = lines[-1] if lines else f"exit_code={proc.returncode}"
+        err_tail = _extract_step_error(proc.returncode, proc.stdout or "", proc.stderr or "")
     return step_rec, err_tail
 
 

@@ -466,9 +466,50 @@ def insert_daily_prices(
     moeda: str = "USD",
     run_id: int | None = None,
 ) -> tuple[int, int]:
-    """Insere séries normalizadas em ``precos_diarios`` de forma append-only e idempotente."""
+    """Insere séries normalizadas em ``precos_diarios`` de forma append-only e idempotente.
+
+    Disciplina de imutabilidade histórica + encadeamento prospectivo (*forward-anchored*):
+    - Datas já registradas para ``(ticker, fonte)`` em ``vw_precos_diarios_atuais`` nunca são
+      re-inseridas/mutadas retroativamente (evita tanto o degrau da janela móvel de 16 meses
+      em dias ex-dividendo quanto ruído de ponto flutuante ~1e-7 no ``Adj Close`` do Yahoo Finance).
+    - Para datas novas, calcula-se o multiplicador de ponte na última data de sobreposição
+      (``anchor_date``): ``M = close_ajustado_db(anchor) / (close_bruto_yf(anchor) * fator_yf(anchor))``.
+      O novo ``fator_ajuste = round(fator_yf * M, 8)`` preserva retornos totais exatos em eventos
+      de dividendos e desdobramentos (*splits*) sem alterar o histórico já consolidado.
+    """
     if norm_df.empty:
         return 0, 0
+
+    existing_rows = conn.execute(
+        """
+        SELECT data_pregao, close_ajustado
+        FROM vw_precos_diarios_atuais
+        WHERE ticker = ? AND fonte = ?
+        ORDER BY data_pregao ASC
+        """,
+        (ticker, fonte),
+    ).fetchall()
+    existing_adj_by_date: dict[str, float] = {
+        str(r["data_pregao"]): float(r["close_ajustado"])
+        for r in existing_rows
+        if r["close_ajustado"] is not None and float(r["close_ajustado"]) > 0
+    }
+
+    scale_mult = 1.0
+    if existing_adj_by_date:
+        anchor_row: Any = None
+        for row in norm_df.itertuples(index=False):
+            dt = str(row.data_pregao)
+            if dt in existing_adj_by_date:
+                if anchor_row is None or dt > str(anchor_row.data_pregao):
+                    anchor_row = row
+        if anchor_row is not None:
+            db_adj = existing_adj_by_date[str(anchor_row.data_pregao)]
+            yf_adj = float(anchor_row.close_bruto) * float(anchor_row.fator_ajuste)
+            if db_adj > 0.0 and yf_adj > 0.0:
+                candidate_mult = db_adj / yf_adj
+                if math.isfinite(candidate_mult) and candidate_mult > 0.0:
+                    scale_mult = 1.0 if abs(candidate_mult - 1.0) <= 1e-9 else candidate_mult
 
     inserted = 0
     ignored = 0
@@ -482,17 +523,25 @@ def insert_daily_prices(
 
     with transaction(conn):
         for row in norm_df.itertuples(index=False):
+            dt = str(row.data_pregao)
+            if dt in existing_adj_by_date:
+                ignored += 1
+                continue
+            raw_fator = float(row.fator_ajuste)
+            fator_eff = raw_fator if scale_mult == 1.0 else round(raw_fator * scale_mult, 8)
+            if not math.isfinite(fator_eff) or fator_eff <= 0.0:
+                fator_eff = raw_fator
             cur = conn.execute(
                 sql,
                 (
                     ticker,
-                    row.data_pregao,
+                    dt,
                     fonte,
                     None if pd.isna(row.open_bruto) else float(row.open_bruto),
                     None if pd.isna(row.high_bruto) else float(row.high_bruto),
                     None if pd.isna(row.low_bruto) else float(row.low_bruto),
                     float(row.close_bruto),
-                    float(row.fator_ajuste),
+                    fator_eff,
                     None if pd.isna(row.volume) else float(row.volume),
                     moeda,
                     run_id,
@@ -501,6 +550,7 @@ def insert_daily_prices(
             )
             if cur.rowcount > 0:
                 inserted += 1
+                existing_adj_by_date[dt] = float(row.close_bruto) * fator_eff
             else:
                 ignored += 1
 
@@ -887,9 +937,9 @@ def cross_validate_stooq(
         with transaction(conn):
             for yf_row in yf_rows:
                 dt_str = str(yf_row["data_pregao"])
-                # Nas datas mais recentes fator_ajuste == 1.0 (close_ajustado == close_bruto);
-                # em datas históricas o Stooq também ajusta splits/dividendos.
-                close_yf = float(yf_row["close_ajustado"])
+                # Nas datas mais recentes o fechamento do Stooq coincide com o preço bruto de mercado
+                # (fator_ajuste pode ser > 1.0 após encadeamento prospectivo de dividendos/splits).
+                close_yf = float(yf_row["close_bruto"])
                 close_stooq = stooq_close_map.get(dt_str)
 
                 if close_stooq is None or close_stooq <= 0:

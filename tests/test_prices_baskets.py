@@ -553,3 +553,145 @@ def test_relative_strength_aligns_end_date_when_basket_is_one_day_ahead_of_contr
 def test_compute_ew_daily_index_handles_empty_input() -> None:
     empty_df = compute_ew_daily_index(pd.DataFrame(), ["NVDA", "AMD"])
     assert empty_df.empty
+
+
+def test_incremental_prices_preserve_history_on_jitter_dividend_and_split(tmp_path: Path) -> None:
+    """Regressão OOS: re-coleta com janela móvel não muta histórico em jitter, dividendo ou split."""
+    conn = init_db(db_path=tmp_path / "prices_forward_anchor.db")
+    try:
+        # Carga inicial (3 pregões: d0, d1, d2)
+        d_init = ["2025-08-12", "2025-08-13", "2026-12-18"]
+        rsp_init = _make_ohlcv_df(
+            d_init,
+            closes=[184.899994, 187.539993, 215.039993],
+            adj_closes=[181.202240, 183.789444, 215.039993],
+            multiindex_symbol="RSP",
+        )
+        nvda_init = _make_ohlcv_df(
+            d_init,
+            closes=[100.0, 102.0, 200.0],
+            adj_closes=[99.5, 101.49, 200.0],
+            multiindex_symbol="NVDA",
+        )
+
+        def fetch_day1(symbol: str, start: str, end: str) -> pd.DataFrame:
+            return rsp_init if symbol == "RSP" else nvda_init
+
+        rep1 = ingest_prices(
+            conn,
+            start_date="2025-08-10",
+            end_date="2026-12-19",
+            tickers=["RSP", "NVDA"],
+            include_benchmarks=False,
+            run_stooq_validation=False,
+            yfinance_fetcher=fetch_day1,
+        )
+        assert rep1["status"] == "SUCESSO"
+        assert rep1["registros_inseridos"] == 6
+
+        hist_before = {
+            (str(r["ticker"]), str(r["data_pregao"])): (float(r["close_bruto"]), float(r["fator_ajuste"]), float(r["close_ajustado"]))
+            for r in conn.execute(
+                "SELECT ticker, data_pregao, close_bruto, fator_ajuste, close_ajustado FROM vw_precos_diarios_atuais"
+            ).fetchall()
+        }
+
+        # Dia seguinte (2026-12-21) com janela móvel avançando para 2025-08-13 (sem 2025-08-12!):
+        # - RSP entra ex-dividendo (~0.375%, k = 0.99624725), reescalando todo o Adj Close passado.
+        # - NVDA faz split 2:1 (Yahoo divide Close e Adj Close passados por 2) + jitter de 1e-7.
+        d_day2 = ["2025-08-13", "2026-12-18", "2026-12-21"]
+        k_div = 0.99624725
+        rsp_day2 = _make_ohlcv_df(
+            d_day2,
+            closes=[187.539993, 215.039993, 214.789993],
+            adj_closes=[183.789444 * k_div, 215.039993 * k_div, 214.789993],
+            multiindex_symbol="RSP",
+        )
+        nvda_day2 = _make_ohlcv_df(
+            d_day2,
+            closes=[51.0, 100.0, 102.0],
+            adj_closes=[50.745005, 100.0, 102.0],
+            multiindex_symbol="NVDA",
+        )
+
+        def fetch_day2(symbol: str, start: str, end: str) -> pd.DataFrame:
+            return rsp_day2 if symbol == "RSP" else nvda_day2
+
+        rep2 = ingest_prices(
+            conn,
+            start_date="2025-08-13",
+            end_date="2026-12-22",
+            tickers=["RSP", "NVDA"],
+            include_benchmarks=False,
+            run_stooq_validation=False,
+            yfinance_fetcher=fetch_day2,
+        )
+        assert rep2["status"] == "SUCESSO"
+        # Somente as 2 datas novas (2026-12-21) devem ser inseridas; 0 mutações históricas!
+        assert rep2["registros_inseridos"] == 2
+        assert rep2["registros_ignorados"] == 4
+
+        hist_after = {
+            (str(r["ticker"]), str(r["data_pregao"])): (float(r["close_bruto"]), float(r["fator_ajuste"]), float(r["close_ajustado"]))
+            for r in conn.execute(
+                "SELECT ticker, data_pregao, close_bruto, fator_ajuste, close_ajustado FROM vw_precos_diarios_atuais"
+            ).fetchall()
+        }
+
+        # Todo histórico anterior permanece bit-a-bit idêntico (sem degrau em 2025-08-13)
+        for key, vals in hist_before.items():
+            assert hist_after[key] == vals, f"Histórico mutado para {key}: {vals} -> {hist_after[key]}"
+
+        # RSP em 2026-12-21: retorno total exato com dividendo (+0.2600%)
+        rsp_prev_adj = hist_after[("RSP", "2026-12-18")][2]
+        rsp_new_close, rsp_new_fator, rsp_new_adj = hist_after[("RSP", "2026-12-21")]
+        assert rsp_new_close == pytest.approx(214.789993)
+        assert rsp_new_fator == pytest.approx(1.0 / k_div, rel=1e-7)
+        expected_rsp_ret = (214.789993 / (215.039993 * k_div)) - 1.0
+        actual_rsp_ret = (rsp_new_adj / rsp_prev_adj) - 1.0
+        assert actual_rsp_ret == pytest.approx(expected_rsp_ret, abs=1e-7)
+
+        # NVDA em 2026-12-21: split 2:1 preservado (+2.0% exato sem queda artificial de -49%)
+        nvda_prev_adj = hist_after[("NVDA", "2026-12-18")][2]
+        nvda_new_close, nvda_new_fator, nvda_new_adj = hist_after[("NVDA", "2026-12-21")]
+        assert nvda_new_close == pytest.approx(102.0)
+        assert nvda_new_fator == pytest.approx(2.0, rel=1e-7)
+        assert (nvda_new_adj / nvda_prev_adj) - 1.0 == pytest.approx(0.02, abs=1e-7)
+
+        # Dia 3 (2026-12-22, pregão normal sem novo evento): encadeamento segue contínuo
+        d_day3 = ["2026-12-18", "2026-12-21", "2026-12-22"]
+        rsp_day3 = _make_ohlcv_df(
+            d_day3,
+            closes=[215.039993, 214.789993, 216.937893],
+            adj_closes=[215.039993 * k_div, 214.789993, 216.937893],
+            multiindex_symbol="RSP",
+        )
+        nvda_day3 = _make_ohlcv_df(
+            d_day3,
+            closes=[100.0, 102.0, 104.04],
+            adj_closes=[100.0, 102.0, 104.04],
+            multiindex_symbol="NVDA",
+        )
+
+        rep3 = ingest_prices(
+            conn,
+            start_date="2026-12-18",
+            end_date="2026-12-23",
+            tickers=["RSP", "NVDA"],
+            include_benchmarks=False,
+            run_stooq_validation=False,
+            yfinance_fetcher=lambda sym, s, e: rsp_day3 if sym == "RSP" else nvda_day3,
+        )
+        assert rep3["registros_inseridos"] == 2
+        assert rep3["registros_ignorados"] == 4
+
+        rows_d3 = {
+            str(r["ticker"]): (float(r["close_bruto"]), float(r["fator_ajuste"]), float(r["close_ajustado"]))
+            for r in conn.execute(
+                "SELECT ticker, close_bruto, fator_ajuste, close_ajustado FROM vw_precos_diarios_atuais WHERE data_pregao = '2026-12-22'"
+            ).fetchall()
+        }
+        assert (rows_d3["RSP"][2] / rsp_new_adj) - 1.0 == pytest.approx(0.01, abs=1e-7)
+        assert (rows_d3["NVDA"][2] / nvda_new_adj) - 1.0 == pytest.approx(0.02, abs=1e-7)
+    finally:
+        conn.close()

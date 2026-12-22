@@ -357,3 +357,52 @@ def test_force_never_overwrites_existing_decision(temp_db_copy: Path) -> None:
     assert payload["db_changed"] is False
     assert _sha256(temp_db_copy) == sha_before
     assert not temp_db_copy.with_name(f"{temp_db_copy.name}.tmp").exists()
+
+
+def test_quant_run_daily_json_error_detail_is_preserved(
+    temp_db_copy: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = _load_runner_module()
+    latest_spx, _ = _query_dates(temp_db_copy)
+    next_session = (date.fromisoformat(latest_spx) + timedelta(days=1)).isoformat()
+    tmp_db_expected = temp_db_copy.with_name(f"{temp_db_copy.name}.tmp").resolve()
+    sha_before = _sha256(temp_db_copy)
+
+    monkeypatch.setenv("FRED_API_KEY", "dummy-test-key")
+    expected_detail = (
+        "[factors] Conflito de row_sha256 em quant_factor_series para chave "
+        "{'trade_date': '2025-08-13', 'factor_code': 'F3'}: existente=aaa, novo=bbb."
+    )
+    quant_envelope = json.dumps(
+        {
+            "schema": "quant.cli.v1",
+            "command": "run-daily",
+            "asof": next_session,
+            "exit_code": 8,
+            "status": "FAILED",
+            "errors": [{"step": "factors", "code": "NONDETERMINISM", "detail": expected_detail}],
+            "result": {"stopped_at_step": "factors"},
+        },
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    def fake_run(cmd: list[str], *, cwd: Any = None, env: Any = None, **kwargs: Any):
+        cli_tail = cmd[3:]
+        if cli_tail[0] == "update-mvp1":
+            _insert_synthetic_spx(tmp_db_expected, next_session)
+            return subprocess.CompletedProcess(cmd, 0, stdout='{"ok": true}\n', stderr="")
+        if cli_tail[0] in ("update-mvp2-data", "evaluate-mvp2"):
+            return subprocess.CompletedProcess(cmd, 0, stdout='{"ok": true}\n', stderr="")
+        if cli_tail[:2] == ["quant", "run-daily"]:
+            return subprocess.CompletedProcess(cmd, 8, stdout=quant_envelope + "\n", stderr="")
+        raise AssertionError(f"Comando inesperado: {cmd}")
+
+    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+
+    exit_code, payload = mod.run_oos_daily(["--db", str(temp_db_copy)])
+    assert exit_code == 1
+    assert payload["status"] == "FAILED"
+    assert payload["error"] == f"Etapa quant-run-daily falhou (exit 8): {expected_detail}"
+    assert not str(payload["error"]).rstrip().endswith(": }")
+    assert _sha256(temp_db_copy) == sha_before
