@@ -93,10 +93,14 @@ def run_update_mvp1(
                 "status": price_rep["status"],
                 "ativos_ok": price_rep["ativos_ok"],
                 "ativos_falha": price_rep["ativos_falha"],
+                "benchmarks_ok": price_rep["benchmarks_ok"],
+                "benchmarks_falha": price_rep["benchmarks_falha"],
                 "registros_inseridos": price_rep["registros_inseridos"],
                 "registros_ignorados": price_rep["registros_ignorados"],
                 "total_violacoes_gap": price_rep["gaps"]["total_violacoes"],
                 "stooq_status": price_rep["stooq"]["status_resumo"] if price_rep.get("stooq") else "PULADO",
+                "fallback_resumo": price_rep["fallback_resumo"],
+                "fonte_por_ticker": price_rep["fonte_por_ticker"],
             }
             report["cestas"] = {
                 "run_id": basket_rep["run_id"],

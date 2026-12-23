@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import json
+from datetime import date, datetime, timezone
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
 from terminal.db import init_db, start_ingestion_run
 from terminal.ingest.prices import (
+    FallbackKeyMissingError,
     StooqFetchError,
     StooqRateLimitError,
+    TiingoFetchError,
     check_price_gaps,
     cross_validate_stooq,
     ingest_prices,
@@ -693,5 +697,413 @@ def test_incremental_prices_preserve_history_on_jitter_dividend_and_split(tmp_pa
         }
         assert (rows_d3["RSP"][2] / rsp_new_adj) - 1.0 == pytest.approx(0.01, abs=1e-7)
         assert (rows_d3["NVDA"][2] / nvda_new_adj) - 1.0 == pytest.approx(0.02, abs=1e-7)
+    finally:
+        conn.close()
+
+
+def test_fallback_cascade_level1_ok_does_not_call_level2_or_level3(tmp_path: Path) -> None:
+    """Nível 1 (yfinance) OK -> Níveis 2 e 3 nunca são chamados."""
+    conn = init_db(db_path=tmp_path / "fb_l1_ok.db")
+    try:
+        dates = ["2026-12-18", "2026-12-21", "2026-12-22"]
+        l2_calls: list[tuple[str, str, str]] = []
+        fred_calls: list[tuple[str, str, str]] = []
+        l3_calls: list[tuple[str, str, str]] = []
+
+        def yf_ok(symbol: str, start: str, end: str) -> pd.DataFrame:
+            if symbol == "^GSPC":
+                return _make_ohlcv_df(dates, [7301.33, 7349.16, 7318.07], multiindex_symbol=symbol)
+            if symbol == "^NDX":
+                return _make_ohlcv_df(dates, [27826.76, 27897.92, 27528.26], multiindex_symbol=symbol)
+            return _make_ohlcv_df(dates, [141.22, 141.44, 134.93], multiindex_symbol=symbol)
+
+        def tiingo_fail_if_called(sym: str, s: str, e: str) -> pd.DataFrame:
+            l2_calls.append((sym, s, e))
+            raise AssertionError("Tiingo não deveria ser chamado quando Nível 1 está OK")
+
+        def fred_fail_if_called(code: str, s: str, e: str) -> pd.DataFrame:
+            fred_calls.append((code, s, e))
+            raise AssertionError("FRED não deveria ser chamado quando Nível 1 está OK")
+
+        def td_fail_if_called(sym: str, s: str, e: str) -> pd.DataFrame:
+            l3_calls.append((sym, s, e))
+            raise AssertionError("Twelve Data não deveria ser chamado quando Nível 1 está OK")
+
+        rep = ingest_prices(
+            conn,
+            start_date="2026-12-01",
+            end_date="2026-12-22",
+            tickers=["NVDA"],
+            include_benchmarks=True,
+            run_stooq_validation=False,
+            yfinance_fetcher=yf_ok,
+            tiingo_fetcher=tiingo_fail_if_called,
+            fred_benchmark_fetcher=fred_fail_if_called,
+            twelvedata_fetcher=td_fail_if_called,
+            enable_fallback=True,
+            now_utc=datetime(2026, 12, 22, 22, 30, tzinfo=timezone.utc),
+        )
+        assert rep["status"] == "SUCESSO"
+        assert rep["ativos_ok"] == 1
+        assert rep["benchmarks_ok"] == 2
+        assert l2_calls == []
+        assert fred_calls == []
+        assert l3_calls == []
+        assert rep["fallback_resumo"]["contagem_por_nivel"]["yfinance"] == 3
+        assert rep["fallback_resumo"]["contagem_por_nivel"]["tiingo"] == 0
+        assert rep["fallback_resumo"]["contagem_por_nivel"]["fred"] == 0
+        assert rep["fallback_resumo"]["contagem_por_nivel"]["twelvedata"] == 0
+        assert rep["fallback_resumo"]["tickers_com_fallback"] == []
+        assert rep["fonte_por_ticker"] == {"NVDA": "YFINANCE", "SPX": "YFINANCE", "NDX": "YFINANCE"}
+    finally:
+        conn.close()
+
+
+def test_fallback_cascade_level1_nan_triggers_level2_tiingo_and_fred_with_forward_chaining(
+    tmp_path: Path,
+) -> None:
+    """Caso real 2026-12-22: Close=NaN no Nível 1 aciona Tiingo (ativo + ABB->ABBNY) e FRED (SPX/NDX)
+    com janela >= 30 dias, preservando histórico e encadeamento prospectivo sem degrau."""
+    conn = init_db(db_path=tmp_path / "fb_l2_nan.db")
+    try:
+        # Carga inicial até 2026-12-21 com histórico de dividendo em NVDA (close_ajustado = 200.0 em 2026-12-21)
+        init_dates = ["2026-12-18", "2026-12-21"]
+
+        def yf_day1(symbol: str, start: str, end: str) -> pd.DataFrame:
+            if symbol == "ABB":
+                return pd.DataFrame()
+            if symbol == "ABBNY":
+                return _make_ohlcv_df(init_dates, [79.69, 80.17], multiindex_symbol="ABBNY")
+            if symbol == "NVDA":
+                return _make_ohlcv_df(init_dates, [100.0, 200.0], adj_closes=[100.0, 200.0], multiindex_symbol="NVDA")
+            if symbol == "^GSPC":
+                return _make_ohlcv_df(init_dates, [7301.33, 7349.16], multiindex_symbol="^GSPC")
+            if symbol == "^NDX":
+                return _make_ohlcv_df(init_dates, [27826.76, 27897.92], multiindex_symbol="^NDX")
+            raise ValueError(symbol)
+
+        rep1 = ingest_prices(
+            conn,
+            start_date="2026-11-01",
+            end_date="2026-12-21",
+            tickers=["NVDA", "ABB"],
+            include_benchmarks=True,
+            run_stooq_validation=False,
+            yfinance_fetcher=yf_day1,
+            enable_fallback=False,
+            now_utc=datetime(2026, 12, 21, 22, 30, tzinfo=timezone.utc),
+        )
+        assert rep1["status"] == "SUCESSO"
+        hist_before = {
+            (str(r["ticker"]), str(r["data_pregao"])): (
+                float(r["close_bruto"]),
+                float(r["fator_ajuste"]),
+                float(r["close_ajustado"]),
+            )
+            for r in conn.execute(
+                "SELECT ticker, data_pregao, close_bruto, fator_ajuste, close_ajustado FROM vw_precos_diarios_atuais"
+            ).fetchall()
+        }
+
+        # Dia 2 (2026-12-23 manhã, pregão de 2026-12-23 ainda aberto):
+        # - yfinance devolve Close=NaN em 2026-12-22 para todos
+        # - ABBNY ainda tem barra intraday parcial em 2026-12-23 (deve ser descartada!)
+        def yf_day2_nan(symbol: str, start: str, end: str) -> pd.DataFrame:
+            if symbol == "ABB":
+                return pd.DataFrame()
+            if symbol == "ABBNY":
+                return _make_ohlcv_df(
+                    ["2026-12-18", "2026-12-21", "2026-12-22", "2026-12-23"],
+                    [79.69, 80.17, np.nan, 80.17],
+                    adj_closes=[79.69, 80.17, np.nan, 80.17],
+                    multiindex_symbol="ABBNY",
+                )
+            if symbol == "NVDA":
+                return _make_ohlcv_df(
+                    ["2026-12-18", "2026-12-21", "2026-12-22"],
+                    [100.0, 200.0, np.nan],
+                    adj_closes=[100.0, 200.0, np.nan],
+                    multiindex_symbol="NVDA",
+                )
+            if symbol == "^GSPC":
+                return _make_ohlcv_df(
+                    ["2026-12-18", "2026-12-21", "2026-12-22"],
+                    [7301.33, 7349.16, np.nan],
+                    adj_closes=[7301.33, 7349.16, np.nan],
+                    multiindex_symbol="^GSPC",
+                )
+            if symbol == "^NDX":
+                return _make_ohlcv_df(
+                    ["2026-12-18", "2026-12-21", "2026-12-22"],
+                    [27826.76, 27897.92, np.nan],
+                    adj_closes=[27826.76, 27897.92, np.nan],
+                    multiindex_symbol="^NDX",
+                )
+            raise ValueError(symbol)
+
+        tiingo_calls: list[tuple[str, str, str]] = []
+        fred_calls: list[tuple[str, str, str]] = []
+        td_calls: list[tuple[str, str, str]] = []
+
+        # NVDA ex-dividendo de 1% em 2026-12-22 (k = 0.99): Tiingo reescala adjClose passado
+        k_div = 0.99
+
+        def tiingo_stub(sym: str, s: str, e: str) -> pd.DataFrame:
+            tiingo_calls.append((sym, s, e))
+            assert (date.fromisoformat(e) - date.fromisoformat(s)).days >= 30
+            if sym == "NVDA":
+                return pd.DataFrame(
+                    {
+                        "Date": ["2026-12-18", "2026-12-21", "2026-12-22"],
+                        "Open": [100.0, 200.0, 198.0],
+                        "High": [101.0, 201.0, 202.0],
+                        "Low": [99.0, 199.0, 197.0],
+                        "Close": [100.0, 200.0, 201.96],
+                        "Adj Close": [100.0 * k_div, 200.0 * k_div, 201.96],
+                        "Volume": [1_000_000.0] * 3,
+                    }
+                )
+            if sym == "ABBNY":
+                # Inclui também uma barra intraday em 2026-12-23 para testar filtro intraday
+                return pd.DataFrame(
+                    {
+                        "Date": ["2026-12-18", "2026-12-21", "2026-12-22", "2026-12-23"],
+                        "Open": [79.35, 80.31, 79.68, 80.50],
+                        "High": [79.81, 80.38, 80.37, 80.60],
+                        "Low": [79.29, 79.75, 79.57, 80.40],
+                        "Close": [79.69, 80.17, 80.36, 80.55],
+                        "Adj Close": [79.69, 80.17, 80.36, 80.55],
+                        "Volume": [421900.0, 462610.0, 270577.0, 100.0],
+                    }
+                )
+            raise AssertionError(f"Símbolo Tiingo inesperado: {sym}")
+
+        def fred_stub(code: str, s: str, e: str) -> pd.DataFrame:
+            fred_calls.append((code, s, e))
+            assert (date.fromisoformat(e) - date.fromisoformat(s)).days >= 30
+            if code == "SPX":
+                return pd.DataFrame(
+                    {
+                        "Date": ["2026-12-18", "2026-12-21", "2026-12-22"],
+                        "Open": [None, None, None],
+                        "High": [None, None, None],
+                        "Low": [None, None, None],
+                        "Close": [7301.33, 7349.16, 7318.07],
+                        "Adj Close": [7301.33, 7349.16, 7318.07],
+                        "Volume": [None, None, None],
+                    }
+                )
+            if code == "NDX":
+                return pd.DataFrame(
+                    {
+                        "Date": ["2026-12-18", "2026-12-21", "2026-12-22"],
+                        "Open": [None, None, None],
+                        "High": [None, None, None],
+                        "Low": [None, None, None],
+                        "Close": [27826.76, 27897.92, 27528.26],
+                        "Adj Close": [27826.76, 27897.92, 27528.26],
+                        "Volume": [None, None, None],
+                    }
+                )
+            raise AssertionError(f"Benchmark FRED inesperado: {code}")
+
+        def td_unused(sym: str, s: str, e: str) -> pd.DataFrame:
+            td_calls.append((sym, s, e))
+            raise AssertionError("Twelve Data não deveria ser chamada quando Nível 2 resolveu")
+
+        # 2026-12-23 14:30 UTC = 09:30 EST (pregão aberto em NY -> 2026-12-23 intraday deve ser filtrada)
+        rep2 = ingest_prices(
+            conn,
+            start_date="2026-11-01",
+            end_date="2026-12-23",
+            tickers=["NVDA", "ABB"],
+            include_benchmarks=True,
+            run_stooq_validation=False,
+            yfinance_fetcher=yf_day2_nan,
+            tiingo_fetcher=tiingo_stub,
+            fred_benchmark_fetcher=fred_stub,
+            twelvedata_fetcher=td_unused,
+            enable_fallback=True,
+            now_utc=datetime(2026, 12, 23, 14, 30, tzinfo=timezone.utc),
+        )
+
+        assert rep2["status"] == "SUCESSO"
+        assert rep2["registros_inseridos"] == 4  # NVDA, ABB, SPX, NDX em 2026-12-22
+        assert td_calls == []
+        assert {c[0] for c in tiingo_calls} == {"NVDA", "ABBNY"}  # ABB passou o símbolo resolvido ABBNY!
+        assert {c[0] for c in fred_calls} == {"SPX", "NDX"}
+        assert rep2["fallback_resumo"]["contagem_por_nivel"]["tiingo"] == 2
+        assert rep2["fallback_resumo"]["contagem_por_nivel"]["fred"] == 2
+        assert rep2["fonte_por_ticker"] == {"NVDA": "TIINGO", "ABB": "TIINGO", "SPX": "FRED", "NDX": "FRED"}
+
+        # Histórico anterior permanece bit-a-bit imutável
+        hist_after = {
+            (str(r["ticker"]), str(r["data_pregao"])): (
+                float(r["close_bruto"]),
+                float(r["fator_ajuste"]),
+                float(r["close_ajustado"]),
+            )
+            for r in conn.execute(
+                "SELECT ticker, data_pregao, close_bruto, fator_ajuste, close_ajustado FROM vw_precos_diarios_atuais"
+            ).fetchall()
+        }
+        for key, vals in hist_before.items():
+            assert hist_after[key] == vals
+
+        # Proteção intraday: nenhuma barra gravada para 2026-12-23
+        n_intraday = conn.execute(
+            "SELECT COUNT(*) FROM vw_precos_diarios_atuais WHERE data_pregao = '2026-12-23'"
+        ).fetchone()[0]
+        assert n_intraday == 0
+
+        # Encadeamento prospectivo em NVDA: retorno total exato com dividendo = (201.96 / (200 * 0.99)) - 1 = +2%
+        nvda_prev_adj = hist_after[("NVDA", "2026-12-21")][2]
+        nvda_new_close, nvda_new_fator, nvda_new_adj = hist_after[("NVDA", "2026-12-22")]
+        assert nvda_new_close == pytest.approx(201.96)
+        assert nvda_new_fator == pytest.approx(1.0 / k_div, rel=1e-7)
+        assert (nvda_new_adj / nvda_prev_adj) - 1.0 == pytest.approx(0.02, abs=1e-6)
+
+        # SPX via FRED gravado no slot canônico YFINANCE com OHLV=None e fator=1.0
+        spx_row = conn.execute(
+            """
+            SELECT fonte, open_bruto, high_bruto, low_bruto, close_bruto, fator_ajuste, volume
+            FROM precos_diarios
+            WHERE ticker = 'SPX' AND data_pregao = '2026-12-22'
+            """
+        ).fetchone()
+        assert spx_row is not None
+        assert spx_row["fonte"] == "YFINANCE"
+        assert spx_row["open_bruto"] is None
+        assert spx_row["high_bruto"] is None
+        assert spx_row["low_bruto"] is None
+        assert spx_row["volume"] is None
+        assert spx_row["close_bruto"] == pytest.approx(7318.07)
+        assert spx_row["fator_ajuste"] == pytest.approx(1.0)
+
+        # Proveniência real registrada em qualidade_dados_log
+        q_rows = conn.execute(
+            """
+            SELECT chave_entidade, detalhes
+            FROM qualidade_dados_log
+            WHERE regra = 'PRECO_FALLBACK_APLICADO'
+            ORDER BY chave_entidade ASC
+            """
+        ).fetchall()
+        prov_logged = {str(r["chave_entidade"]): json.loads(r["detalhes"])["fonte_real"] for r in q_rows}
+        assert prov_logged == {"ABB": "TIINGO", "NDX": "FRED", "NVDA": "TIINGO", "SPX": "FRED"}
+    finally:
+        conn.close()
+
+
+def test_fallback_cascade_level1_and_level2_fail_falls_through_to_level3_twelvedata(
+    tmp_path: Path,
+) -> None:
+    """Nível 1 falha e Nível 2 falha/sem chave -> Nível 3 (Twelve Data) assume e insere."""
+    conn = init_db(db_path=tmp_path / "fb_l3.db")
+    try:
+        def yf_error(symbol: str, start: str, end: str) -> pd.DataFrame:
+            raise RuntimeError(f"yfinance indisponível para {symbol}")
+
+        def tiingo_err(sym: str, s: str, e: str) -> pd.DataFrame:
+            raise TiingoFetchError("Tiingo HTTP 503 simulado")
+
+        def fred_missing_key(code: str, s: str, e: str) -> pd.DataFrame:
+            raise FallbackKeyMissingError("FRED_API_KEY ausente")
+
+        td_calls: list[tuple[str, str, str]] = []
+
+        def td_ok(sym: str, s: str, e: str) -> pd.DataFrame:
+            td_calls.append((sym, s, e))
+            vals = [140.0, 141.0, 142.0] if sym == "NVDA" else [7300.0, 7349.0, 7318.0]
+            return pd.DataFrame(
+                {
+                    "Date": ["2026-12-18", "2026-12-21", "2026-12-22"],
+                    "Open": vals,
+                    "High": vals,
+                    "Low": vals,
+                    "Close": vals,
+                    "Volume": [1000.0] * 3,
+                }
+            )
+
+        rep = ingest_prices(
+            conn,
+            start_date="2026-11-01",
+            end_date="2026-12-22",
+            tickers=["NVDA"],
+            include_benchmarks=True,
+            run_stooq_validation=False,
+            yfinance_fetcher=yf_error,
+            tiingo_fetcher=tiingo_err,
+            fred_benchmark_fetcher=fred_missing_key,
+            twelvedata_fetcher=td_ok,
+            enable_fallback=True,
+            now_utc=datetime(2026, 12, 22, 22, 30, tzinfo=timezone.utc),
+        )
+
+        assert rep["status"] == "SUCESSO"
+        assert rep["ativos_ok"] == 1
+        assert rep["benchmarks_ok"] == 2
+        assert {c[0] for c in td_calls} == {"NVDA", "SPX", "NDX"}
+        assert rep["fallback_resumo"]["contagem_por_nivel"]["twelvedata"] == 3
+        assert "FRED" in rep["fallback_resumo"]["provedores_pulados_sem_chave"]
+        assert rep["fonte_por_ticker"] == {"NVDA": "TWELVEDATA", "SPX": "TWELVEDATA", "NDX": "TWELVEDATA"}
+
+        n_rows = conn.execute(
+            "SELECT COUNT(*) FROM vw_precos_diarios_atuais WHERE fonte = 'YFINANCE' AND data_pregao = '2026-12-22'"
+        ).fetchone()[0]
+        assert n_rows == 3
+    finally:
+        conn.close()
+
+
+def test_fallback_cascade_all_missing_keys_preserves_behavior_without_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sem chaves configuradas nos fallbacks -> degradação limpa, sem crash e comportamento preservado."""
+    monkeypatch.delenv("TIINGO_API_KEY", raising=False)
+    monkeypatch.delenv("FRED_API_KEY", raising=False)
+    monkeypatch.delenv("TWELVEDATA_API_KEY", raising=False)
+
+    conn = init_db(db_path=tmp_path / "fb_no_keys.db")
+    try:
+        def yf_partial_nan(symbol: str, start: str, end: str) -> pd.DataFrame:
+            return _make_ohlcv_df(
+                ["2026-12-18", "2026-12-21", "2026-12-22"],
+                [100.0, 101.0, np.nan],
+                adj_closes=[100.0, 101.0, np.nan],
+                multiindex_symbol=symbol,
+            )
+
+        rep = ingest_prices(
+            conn,
+            start_date="2026-11-01",
+            end_date="2026-12-22",
+            tickers=["NVDA"],
+            include_benchmarks=True,
+            run_stooq_validation=False,
+            yfinance_fetcher=yf_partial_nan,
+            enable_fallback=True,
+            now_utc=datetime(2026, 12, 22, 22, 30, tzinfo=timezone.utc),
+        )
+
+        # Não quebra; insere as barras válidas do Nível 1 e registra skip por chaves ausentes
+        assert rep["status"] == "SUCESSO"
+        assert rep["ativos_ok"] == 1
+        assert rep["benchmarks_ok"] == 2
+        assert rep["registros_inseridos"] == 6  # 2 datas válidas x 3 tickers
+        assert set(rep["fallback_resumo"]["provedores_pulados_sem_chave"]) == {
+            "FRED",
+            "TIINGO",
+            "TWELVEDATA",
+        }
+        assert rep["fallback_resumo"]["contagem_por_nivel"]["yfinance"] == 3
+        assert rep["fallback_resumo"]["tickers_com_fallback"] == []
+
+        # Log de chaves ausentes registrado uma vez por provedor
+        skip_rows = conn.execute(
+            "SELECT chave_entidade FROM qualidade_dados_log WHERE regra = 'FALLBACK_CHAVE_AUSENTE'"
+        ).fetchall()
+        assert {str(r["chave_entidade"]) for r in skip_rows} == {"FRED", "TIINGO", "TWELVEDATA"}
     finally:
         conn.close()

@@ -1,14 +1,21 @@
-"""Camada A — Ingestão de preços (yfinance), validação ABB, gaps e verificação cruzada Stooq.
+"""Camada A — Ingestão de preços (cascata 3 níveis: yfinance -> Tiingo/FRED -> Twelve Data), validação ABB, gaps e verificação cruzada Stooq.
 
 Disciplina do contrato v1.1:
-- Coleta com ``auto_adjust=False`` preservando ``close_bruto`` e ``fator_ajuste`` (``Adj Close / Close``)
-  em colunas separadas na tabela append-only ``precos_diarios``.
-- Inserções estritamente idempotentes (``INSERT OR IGNORE``) e rastreadas em ``ingestao_runs``.
-- Validação automática do símbolo de preço da ``ABB`` (testando fallback como ``ABBNY`` / ``ABBN.SW``
-  caso ``ABB`` falhe ou esteja delistada/obsoleta na NYSE), logada em ``qualidade_dados_log``.
-- Checagem de gaps respeitando ``gap_max_dias_uteis`` por ativo (1 dia útil padrão; 3 dias úteis para
-  ADRs OTC de ``ROBOTICA``), sem penalizar datas anteriores ao IPO (ex.: ``CRWV``).
-- Verificação cruzada via Stooq gravada em ``precos_validacao_cruzada``, tolerante a falhas/rate limit.
+- Coleta principal (Nível 1) via ``yfinance`` com ``auto_adjust=False`` preservando ``close_bruto`` e
+  ``fator_ajuste`` (``Adj Close / Close``) em colunas separadas na tabela append-only ``precos_diarios``.
+- Cascata de fallback por ticker quando Nível 1 falha, retorna vazio ou vem incompleto (ex.: ``Close = NaN``
+  recente, sem avanço além da última data gravada no banco ou atrasado em relação à rodada):
+  - Nível 2: Tiingo EOD API (ativos, via ``TIINGO_API_KEY``) / FRED API (benchmarks ``SPX``->``SP500``,
+    ``NDX``->``NASDAQ100``, via ``FRED_API_KEY``).
+  - Nível 3: Twelve Data ``/time_series`` (``interval=1day``, via ``TWELVEDATA_API_KEY``, com throttling
+    <= 8 req/min). Nota: Stooq encontra-se bloqueado por desafio JavaScript anti-bot (HTML ``<noscript>``),
+    razão pela qual não é utilizado como fonte de fallback de produção.
+- Compatibilidade estrita com ``quant-v1``: linhas recuperadas por fallback são persistidas no slot
+  canônico ``fonte = 'YFINANCE'`` em ``precos_diarios`` (exigido pelo CHECK da tabela e por queries
+  congeladas), registrando a proveniência real (``TIINGO``, ``FRED``, ``TWELVEDATA``) em
+  ``qualidade_dados_log`` e no resumo de saída (``fallback_resumo`` / ``fonte_por_ticker``).
+- Inserções estritamente idempotentes (``INSERT OR IGNORE``) com encadeamento prospectivo em janela de
+  sobreposição >= 30 dias corridos e rastreadas em ``ingestao_runs``.
 """
 
 from __future__ import annotations
@@ -17,10 +24,13 @@ import argparse
 import io
 import json
 import math
+import os
 import sqlite3
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import numpy as np
 import pandas as pd
@@ -50,6 +60,22 @@ DEFAULT_STOOQ_SAMPLE_TICKERS: tuple[str, ...] = (
     "CRWD",
 )
 STOOQ_CSV_URL = "https://stooq.com/q/d/l/?s={symbol}&i=d"
+TIINGO_EOD_URL = "https://api.tiingo.com/tiingo/daily/{symbol}/prices"
+FRED_API_OBSERVATIONS_URL = "https://api.stlouisfed.org/fred/series/observations"
+TWELVEDATA_TIME_SERIES_URL = "https://api.twelvedata.com/time_series"
+
+FRED_BENCHMARK_SERIES: dict[str, str] = {
+    "SPX": "SP500",
+    "NDX": "NASDAQ100",
+}
+TWELVEDATA_BENCHMARK_SYMBOLS: dict[str, str] = {
+    "SPX": "SPX",
+    "NDX": "NDX",
+}
+FALLBACK_OVERLAP_DAYS = 35
+TWELVEDATA_MIN_INTERVAL_SECONDS = 7.6
+US_MARKET_CLOSE_HOUR_ET = 16
+US_MARKET_CLOSE_MINUTE_ET = 15
 
 PriceFetcher = Callable[[str, str, str], pd.DataFrame]
 StooqFetcher = Callable[[str, str, str, float], pd.DataFrame]
@@ -61,6 +87,165 @@ class StooqFetchError(RuntimeError):
 
 class StooqRateLimitError(StooqFetchError):
     """Stooq retornou limite diário de requisições / rate limit."""
+
+
+class FallbackKeyMissingError(RuntimeError):
+    """Provedor de fallback pulado por ausência da variável de ambiente de chave API."""
+
+
+class TiingoFetchError(RuntimeError):
+    """Erro de coleta ou parsing na API Tiingo EOD."""
+
+
+class FredBenchmarkFetchError(RuntimeError):
+    """Erro de coleta ou parsing de benchmark diário na API FRED."""
+
+
+class TwelveDataFetchError(RuntimeError):
+    """Erro de coleta ou parsing na API Twelve Data."""
+
+
+class _TwelveDataRateLimiter:
+    """Throttler leve para respeitar o limite gratuito da Twelve Data (8 req/min)."""
+
+    def __init__(self, min_interval_seconds: float = TWELVEDATA_MIN_INTERVAL_SECONDS) -> None:
+        self.min_interval_seconds = max(0.0, float(min_interval_seconds))
+        self._last_call_monotonic: float | None = None
+
+    def wait(self) -> None:
+        if self.min_interval_seconds <= 0:
+            return
+        now = time.monotonic()
+        if self._last_call_monotonic is not None:
+            remaining = self.min_interval_seconds - (now - self._last_call_monotonic)
+            if remaining > 0:
+                time.sleep(remaining)
+        self._last_call_monotonic = time.monotonic()
+
+
+def _us_market_session_info(now_utc: datetime | None = None) -> tuple[str, bool]:
+    """Retorna ``(ny_today_iso, session_not_yet_closed)`` para proteção contra barras intraday.
+
+    Em dias úteis (seg-sex) antes das 16:15 America/New_York, o pregão diário dos EUA ainda não
+    possui fechamento oficial consolidado, então barras com ``data_pregao >= ny_today_iso`` devem
+    ser descartadas para evitar gravar valores parciais intraday na tabela append-only.
+    """
+    ref_utc = now_utc if now_utc is not None else datetime.now(timezone.utc)
+    if ref_utc.tzinfo is None:
+        ref_utc = ref_utc.replace(tzinfo=timezone.utc)
+    try:
+        ny_tz: Any = ZoneInfo("America/New_York")
+    except ZoneInfoNotFoundError:
+        ny_tz = timezone(timedelta(hours=-5))
+    ny_now = ref_utc.astimezone(ny_tz)
+    ny_today = ny_now.date().isoformat()
+    is_weekday = ny_now.weekday() < 5
+    before_close = (ny_now.hour, ny_now.minute) < (US_MARKET_CLOSE_HOUR_ET, US_MARKET_CLOSE_MINUTE_ET)
+    return ny_today, bool(is_weekday and before_close)
+
+
+def _filter_open_session_bar(
+    norm_df: pd.DataFrame,
+    *,
+    now_utc: datetime | None = None,
+) -> tuple[pd.DataFrame, bool]:
+    """Descarta barra parcial de hoje caso o pregão dos EUA ainda não tenha fechado."""
+    if norm_df.empty:
+        return norm_df, False
+    ny_today, session_open = _us_market_session_info(now_utc=now_utc)
+    if not session_open:
+        return norm_df, False
+    mask = norm_df["data_pregao"].astype(str) < ny_today
+    dropped = bool((~mask).any())
+    if not dropped:
+        return norm_df, False
+    return norm_df.loc[mask].reset_index(drop=True), True
+
+
+def _detect_dropped_invalid_close_dates(
+    raw_df: pd.DataFrame | None,
+    symbol: str | None = None,
+) -> list[str]:
+    """Identifica datas presentes no DataFrame bruto cujo ``Close`` é nulo, NaN, infinito ou <= 0."""
+    if raw_df is None or raw_df.empty:
+        return []
+
+    work = raw_df.copy()
+    if isinstance(work.columns, pd.MultiIndex):
+        if symbol is not None and symbol in work.columns.get_level_values(-1):
+            work = work.xs(symbol, axis=1, level=-1)
+        elif work.columns.nlevels >= 2:
+            work.columns = work.columns.get_level_values(0)
+
+    col_map = {str(c).strip().lower(): c for c in work.columns}
+    if "date" in col_map:
+        dates_raw = pd.to_datetime(work[col_map["date"]], errors="coerce")
+    elif "data_pregao" in col_map:
+        dates_raw = pd.to_datetime(work[col_map["data_pregao"]], errors="coerce")
+    else:
+        dates_raw = pd.to_datetime(work.index, errors="coerce")
+
+    if getattr(dates_raw, "tz", None) is not None:
+        dates_raw = dates_raw.tz_localize(None)
+    elif hasattr(dates_raw, "dt") and getattr(dates_raw.dt, "tz", None) is not None:
+        dates_raw = dates_raw.dt.tz_localize(None)
+
+    close_col = col_map.get("close") or col_map.get("close_bruto")
+    if close_col is None:
+        return []
+
+    invalid_dates: set[str] = set()
+    for idx_pos, dt_val in enumerate(list(dates_raw)):
+        if pd.isna(dt_val):
+            continue
+        raw_close = work.iloc[idx_pos][close_col]
+        invalid = False
+        if raw_close is None or pd.isna(raw_close):
+            invalid = True
+        else:
+            try:
+                fval = float(raw_close)
+                if not math.isfinite(fval) or fval <= 0.0:
+                    invalid = True
+            except (TypeError, ValueError):
+                invalid = True
+        if invalid:
+            invalid_dates.add(pd.Timestamp(dt_val).strftime("%Y-%m-%d"))
+    return sorted(invalid_dates)
+
+
+def _has_expected_business_day_after(prev_date: str, end_date: str) -> bool:
+    """Retorna True se existe ao menos um dia útil (seg-sex) em ``(prev_date, end_date]``."""
+    if prev_date >= end_date:
+        return False
+    start_after = (date.fromisoformat(prev_date) + timedelta(days=1)).isoformat()
+    end_excl = (date.fromisoformat(end_date) + timedelta(days=1)).isoformat()
+    return int(np.busday_count(start_after, end_excl)) > 0
+
+
+def _compute_fallback_window(
+    *,
+    win_start: str,
+    effective_end: str,
+    db_max_date: str | None,
+    has_l1_data: bool,
+    min_overlap_days: int = FALLBACK_OVERLAP_DAYS,
+) -> tuple[str, str]:
+    """Calcula janela de coleta do fallback garantindo >= 30 dias corridos e âncora histórica."""
+    end_dt = date.fromisoformat(effective_end)
+    overlap_start_dt = end_dt - timedelta(days=max(30, int(min_overlap_days)))
+
+    if db_max_date is None and not has_l1_data:
+        win_start_dt = date.fromisoformat(win_start)
+        fb_start_dt = min(win_start_dt, overlap_start_dt)
+        return fb_start_dt.isoformat(), effective_end
+
+    fb_start_dt = overlap_start_dt
+    if db_max_date is not None:
+        anchor_floor = date.fromisoformat(db_max_date) - timedelta(days=5)
+        if anchor_floor < fb_start_dt:
+            fb_start_dt = anchor_floor
+    return fb_start_dt.isoformat(), effective_end
 
 
 def log_quality_event(
@@ -257,6 +442,265 @@ def fetch_yfinance_history(symbol: str, start_date: str, end_date: str) -> pd.Da
     return df
 
 
+def fetch_tiingo_history(
+    symbol: str,
+    start_date: str,
+    end_date: str,
+    *,
+    api_key: str | None = None,
+    timeout: float = 15.0,
+) -> pd.DataFrame:
+    """Nível 2 (Ativos): coleta histórico EOD diário via API Tiingo (``TIINGO_API_KEY``)."""
+    resolved_key = (api_key if api_key is not None else os.environ.get("TIINGO_API_KEY") or "").strip()
+    if not resolved_key:
+        raise FallbackKeyMissingError("TIINGO_API_KEY ausente no ambiente.")
+
+    clean_sym = symbol.strip().upper()
+    url = TIINGO_EOD_URL.format(symbol=clean_sym)
+    headers = {
+        "Authorization": f"Token {resolved_key}",
+        "Content-Type": "application/json",
+        "User-Agent": "ai-terminal/0.1 (price-fallback)",
+    }
+    params = {"startDate": start_date, "endDate": end_date}
+
+    last_err = "erro desconhecido"
+    resp: requests.Response | None = None
+    for attempt in range(2):
+        try:
+            resp = requests.get(url, params=params, headers=headers, timeout=timeout)
+        except requests.RequestException as exc:
+            last_err = f"{type(exc).__name__}: {exc}"
+            if attempt == 0:
+                time.sleep(1.0)
+                continue
+            raise TiingoFetchError(f"Falha de rede ao consultar Tiingo ({clean_sym}): {last_err}") from exc
+
+        if resp.status_code == 200:
+            break
+        if resp.status_code in (429, 500, 502, 503, 504) and attempt == 0:
+            last_err = f"HTTP {resp.status_code}"
+            time.sleep(1.0)
+            continue
+        raise TiingoFetchError(f"Tiingo retornou HTTP {resp.status_code} para {clean_sym}.")
+
+    if resp is None or resp.status_code != 200:
+        raise TiingoFetchError(f"Falha ao consultar Tiingo ({clean_sym}): {last_err}")
+
+    try:
+        payload = resp.json()
+    except ValueError as exc:
+        raise TiingoFetchError(f"JSON inválido do Tiingo para {clean_sym}: {exc}") from exc
+
+    if not isinstance(payload, list):
+        raise TiingoFetchError(f"Resposta inesperada do Tiingo para {clean_sym}: esperado list.")
+
+    records: list[dict[str, Any]] = []
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        dt_raw = str(item.get("date") or "").strip()[:10]
+        if len(dt_raw) != 10:
+            continue
+        close_val = item.get("close")
+        adj_close_val = item.get("adjClose")
+        records.append(
+            {
+                "Date": dt_raw,
+                "Open": item.get("open"),
+                "High": item.get("high"),
+                "Low": item.get("low"),
+                "Close": close_val,
+                "Adj Close": adj_close_val if adj_close_val is not None else close_val,
+                "Volume": item.get("volume"),
+            }
+        )
+    if not records:
+        return pd.DataFrame(columns=["Date", "Open", "High", "Low", "Close", "Adj Close", "Volume"])
+    return pd.DataFrame.from_records(records)
+
+
+def fetch_fred_benchmark_history(
+    benchmark_code: str,
+    start_date: str,
+    end_date: str,
+    *,
+    api_key: str | None = None,
+    timeout: float = 30.0,
+) -> pd.DataFrame:
+    """Nível 2 (Benchmarks): coleta fechamentos diários ``SPX``/``NDX`` via API FRED."""
+    resolved_key = (api_key if api_key is not None else os.environ.get("FRED_API_KEY") or "").strip()
+    if not resolved_key:
+        raise FallbackKeyMissingError("FRED_API_KEY ausente no ambiente.")
+
+    code = benchmark_code.strip().upper()
+    series_id = FRED_BENCHMARK_SERIES.get(code)
+    if not series_id:
+        raise FredBenchmarkFetchError(f"Benchmark '{code}' sem série FRED mapeada.")
+
+    headers = {
+        "User-Agent": "AITerminalResearch/0.2 (FRED ingestion)",
+        "Accept": "application/json, */*",
+    }
+    params = {
+        "series_id": series_id,
+        "api_key": resolved_key,
+        "file_type": "json",
+        "observation_start": start_date,
+        "observation_end": end_date,
+    }
+
+    last_err = "erro desconhecido"
+    resp: requests.Response | None = None
+    for attempt in range(3):
+        try:
+            resp = requests.get(FRED_API_OBSERVATIONS_URL, params=params, headers=headers, timeout=timeout)
+        except requests.RequestException as exc:
+            last_err = f"{type(exc).__name__}: {exc}"
+            if attempt < 2:
+                time.sleep(1.0 * (2**attempt))
+                continue
+            raise FredBenchmarkFetchError(
+                f"Falha de rede ao consultar FRED ({series_id}): {last_err}"
+            ) from exc
+
+        if resp.status_code == 200:
+            break
+        if resp.status_code in (429, 500, 502, 503, 504) and attempt < 2:
+            last_err = f"HTTP {resp.status_code}"
+            time.sleep(1.0 * (2**attempt))
+            continue
+        raise FredBenchmarkFetchError(f"FRED retornou HTTP {resp.status_code} para {series_id}.")
+
+    if resp is None or resp.status_code != 200:
+        raise FredBenchmarkFetchError(f"Falha ao consultar FRED ({series_id}): {last_err}")
+
+    try:
+        payload = resp.json()
+    except ValueError as exc:
+        raise FredBenchmarkFetchError(f"JSON inválido do FRED para {series_id}: {exc}") from exc
+
+    raw_obs = payload.get("observations") if isinstance(payload, dict) else None
+    if not isinstance(raw_obs, list):
+        raise FredBenchmarkFetchError(f"JSON FRED inesperado para {series_id} (sem 'observations').")
+
+    records: list[dict[str, Any]] = []
+    for item in raw_obs:
+        if not isinstance(item, dict):
+            continue
+        dt_str = str(item.get("date") or "").strip()[:10]
+        val_str = str(item.get("value") or "").strip()
+        if len(dt_str) != 10 or not val_str or val_str == ".":
+            continue
+        if dt_str < start_date or dt_str > end_date:
+            continue
+        try:
+            val = float(val_str)
+        except ValueError:
+            continue
+        if not math.isfinite(val) or val <= 0.0:
+            continue
+        records.append(
+            {
+                "Date": dt_str,
+                "Open": None,
+                "High": None,
+                "Low": None,
+                "Close": val,
+                "Adj Close": val,
+                "Volume": None,
+            }
+        )
+
+    if not records:
+        return pd.DataFrame(columns=["Date", "Open", "High", "Low", "Close", "Adj Close", "Volume"])
+    return pd.DataFrame.from_records(records)
+
+
+def fetch_twelvedata_history(
+    symbol: str,
+    start_date: str,
+    end_date: str,
+    *,
+    api_key: str | None = None,
+    timeout: float = 15.0,
+    rate_limiter: _TwelveDataRateLimiter | None = None,
+) -> pd.DataFrame:
+    """Nível 3: coleta histórico diário via API Twelve Data (``TWELVEDATA_API_KEY``)."""
+    resolved_key = (api_key if api_key is not None else os.environ.get("TWELVEDATA_API_KEY") or "").strip()
+    if not resolved_key:
+        raise FallbackKeyMissingError("TWELVEDATA_API_KEY ausente no ambiente.")
+
+    if rate_limiter is not None:
+        rate_limiter.wait()
+
+    clean_sym = symbol.strip().upper()
+    # A API Twelve Data trata end_date sem horário como limite exclusivo (00:00:00);
+    # somamos 1 dia na requisição e filtramos dt_raw <= end_date no parsing.
+    end_exclusive = (date.fromisoformat(end_date) + timedelta(days=1)).isoformat()
+    params = {
+        "symbol": clean_sym,
+        "interval": "1day",
+        "start_date": start_date,
+        "end_date": end_exclusive,
+        "outputsize": "5000",
+        "order": "ASC",
+        "apikey": resolved_key,
+    }
+    headers = {"User-Agent": "ai-terminal/0.1 (price-fallback)"}
+
+    try:
+        resp = requests.get(TWELVEDATA_TIME_SERIES_URL, params=params, headers=headers, timeout=timeout)
+    except requests.RequestException as exc:
+        raise TwelveDataFetchError(
+            f"Falha de rede ao consultar Twelve Data ({clean_sym}): {type(exc).__name__}: {exc}"
+        ) from exc
+
+    if resp.status_code >= 400:
+        raise TwelveDataFetchError(f"Twelve Data retornou HTTP {resp.status_code} para {clean_sym}.")
+
+    try:
+        payload = resp.json()
+    except ValueError as exc:
+        raise TwelveDataFetchError(f"JSON inválido da Twelve Data para {clean_sym}: {exc}") from exc
+
+    if not isinstance(payload, dict):
+        raise TwelveDataFetchError(f"Resposta inesperada da Twelve Data para {clean_sym}.")
+
+    if str(payload.get("status") or "").lower() == "error":
+        code = payload.get("code")
+        msg = str(payload.get("message") or "erro desconhecido")
+        raise TwelveDataFetchError(f"Twelve Data erro ({code}) para {clean_sym}: {msg}")
+
+    values = payload.get("values")
+    if not isinstance(values, list):
+        return pd.DataFrame(columns=["Date", "Open", "High", "Low", "Close", "Volume"])
+
+    records: list[dict[str, Any]] = []
+    for item in values:
+        if not isinstance(item, dict):
+            continue
+        dt_raw = str(item.get("datetime") or "").strip()[:10]
+        if len(dt_raw) != 10:
+            continue
+        if dt_raw < start_date or dt_raw > end_date:
+            continue
+        records.append(
+            {
+                "Date": dt_raw,
+                "Open": item.get("open"),
+                "High": item.get("high"),
+                "Low": item.get("low"),
+                "Close": item.get("close"),
+                "Volume": item.get("volume"),
+            }
+        )
+
+    if not records:
+        return pd.DataFrame(columns=["Date", "Open", "High", "Low", "Close", "Volume"])
+    return pd.DataFrame.from_records(records)
+
+
 def fetch_stooq_history(
     stooq_symbol: str,
     start_date: str,
@@ -357,6 +801,7 @@ def resolve_price_symbol(
     attempts: list[dict[str, Any]] = []
     chosen_symbol: str | None = None
     chosen_df = _normalize_ohlcv_dataframe(None)
+    chosen_invalid_close_dates: list[str] = []
 
     # Para ABB, se o primário configurado já for ABBNY, verifica também o status de 'ABB' (NYSE)
     # para documentar explicitamente a delistagem/falha da NYSE em qualidade_dados_log.
@@ -388,6 +833,7 @@ def resolve_price_symbol(
             continue
         try:
             raw_df = fetcher(candidate, start_date, end_date)
+            invalid_dates = _detect_dropped_invalid_close_dates(raw_df, symbol=candidate)
             norm_df = _normalize_ohlcv_dataframe(raw_df, symbol=candidate)
             active, reason = _is_series_active(
                 norm_df, end_date=end_date, max_stale_calendar_days=max_stale_calendar_days
@@ -400,11 +846,13 @@ def resolve_price_symbol(
                     "linhas": int(len(norm_df)),
                     "data_inicial": str(norm_df["data_pregao"].iloc[0]) if not norm_df.empty else None,
                     "data_final": str(norm_df["data_pregao"].iloc[-1]) if not norm_df.empty else None,
+                    "datas_close_invalido": invalid_dates,
                 }
             )
             if active:
                 chosen_symbol = candidate
                 chosen_df = norm_df
+                chosen_invalid_close_dates = invalid_dates
                 break
         except Exception as exc:
             attempts.append(
@@ -434,6 +882,7 @@ def resolve_price_symbol(
         "fallback_ativado": used_fallback,
         "status": status_validacao,
         "nyse_probe": nyse_probe,
+        "datas_close_invalido": chosen_invalid_close_dates,
         "tentativas": attempts,
     }
 
@@ -1016,11 +1465,51 @@ def ingest_prices(
     stooq_timeout: float = 10.0,
     yfinance_fetcher: PriceFetcher | None = None,
     stooq_fetcher: StooqFetcher | None = None,
+    tiingo_fetcher: PriceFetcher | None = None,
+    fred_benchmark_fetcher: PriceFetcher | None = None,
+    twelvedata_fetcher: PriceFetcher | None = None,
+    enable_fallback: bool | None = None,
+    now_utc: datetime | None = None,
     tipo_execucao: str = "MANUAL",
 ) -> dict[str, Any]:
-    """Executa pipeline completo de ingestão de preços (Camada A) com auditoria em ``ingestao_runs``."""
+    """Executa pipeline completo de ingestão de preços (Camada A) com cascata de fallback em 3 níveis."""
     win_start, win_end = _compute_date_window(months=months, start_date=start_date, end_date=end_date)
     yf_fetcher = yfinance_fetcher or fetch_yfinance_history
+
+    # Em testes unitários legados que injetam apenas yfinance_fetcher sem fallback fetchers,
+    # desativa chamadas HTTP de fallback por padrão para preservar isolamento 100% offline.
+    has_injected_fallback = any(
+        f is not None for f in (tiingo_fetcher, fred_benchmark_fetcher, twelvedata_fetcher)
+    )
+    if enable_fallback is None:
+        fallback_enabled = (yfinance_fetcher is None) or has_injected_fallback
+    else:
+        fallback_enabled = bool(enable_fallback)
+
+    ny_today, us_session_open = _us_market_session_info(now_utc=now_utc)
+    if us_session_open and win_end >= ny_today:
+        effective_end = (date.fromisoformat(ny_today) - timedelta(days=1)).isoformat()
+        if effective_end < win_start:
+            effective_end = win_end
+    else:
+        effective_end = win_end
+
+    td_rate_limiter = _TwelveDataRateLimiter()
+
+    def _call_tiingo(sym: str, s_dt: str, e_dt: str) -> pd.DataFrame:
+        if tiingo_fetcher is not None:
+            return tiingo_fetcher(sym, s_dt, e_dt)
+        return fetch_tiingo_history(sym, s_dt, e_dt)
+
+    def _call_fred_bench(code: str, s_dt: str, e_dt: str) -> pd.DataFrame:
+        if fred_benchmark_fetcher is not None:
+            return fred_benchmark_fetcher(code, s_dt, e_dt)
+        return fetch_fred_benchmark_history(code, s_dt, e_dt)
+
+    def _call_twelvedata(sym: str, s_dt: str, e_dt: str) -> pd.DataFrame:
+        if twelvedata_fetcher is not None:
+            return twelvedata_fetcher(sym, s_dt, e_dt)
+        return fetch_twelvedata_history(sym, s_dt, e_dt, rate_limiter=td_rate_limiter)
 
     run_id = start_ingestion_run(
         conn,
@@ -1033,6 +1522,7 @@ def ingest_prices(
             "include_benchmarks": include_benchmarks,
             "run_stooq_validation": run_stooq_validation,
             "stooq_sample_size": stooq_sample_size,
+            "fallback_enabled": fallback_enabled,
             "tickers": list(tickers) if tickers else "ALL_40",
         },
     )
@@ -1044,8 +1534,53 @@ def ingest_prices(
     benchmarks_ok = 0
     benchmarks_failed: list[str] = []
     symbol_validations: dict[str, dict[str, Any]] = {}
+    fonte_por_ticker: dict[str, str] = {}
+    fallback_counts: dict[str, int] = {
+        "yfinance": 0,
+        "tiingo": 0,
+        "fred": 0,
+        "twelvedata": 0,
+        "stooq": 0,
+        "falha": 0,
+    }
+    tickers_com_fallback: list[dict[str, Any]] = []
+    skipped_missing_keys: set[str] = set()
+    logged_missing_keys: set[str] = set()
+
+    def _record_missing_key(provider_name: str, env_var: str, exc_msg: str) -> None:
+        skipped_missing_keys.add(provider_name)
+        if provider_name not in logged_missing_keys:
+            logged_missing_keys.add(provider_name)
+            log_quality_event(
+                conn,
+                run_id=run_id,
+                entidade="PRECO_FALLBACK",
+                chave_entidade=provider_name,
+                severidade="INFO",
+                regra="FALLBACK_CHAVE_AUSENTE",
+                detalhes={
+                    "provedor": provider_name,
+                    "env": env_var,
+                    "motivo": "skip_chave_ausente",
+                    "detalhe": exc_msg,
+                },
+            )
 
     try:
+        db_max_rows = conn.execute(
+            """
+            SELECT ticker, MAX(data_pregao) AS max_dt
+            FROM vw_precos_diarios_atuais
+            WHERE fonte = 'YFINANCE' AND close_bruto > 0
+            GROUP BY ticker
+            """
+        ).fetchall()
+        db_max_date_by_ticker: dict[str, str] = {
+            str(r["ticker"]): str(r["max_dt"])[:10]
+            for r in db_max_rows
+            if r["max_dt"] is not None
+        }
+
         if tickers:
             norm_tickers = [t.upper() for t in tickers]
             placeholders = ",".join("?" for _ in norm_tickers)
@@ -1062,8 +1597,29 @@ def ingest_prices(
                 for r in conn.execute("SELECT * FROM cfg_ativos WHERE ativo = 1 ORDER BY ticker ASC").fetchall()
             ]
 
+        benchmarks = (
+            [
+                dict(r)
+                for r in conn.execute("SELECT * FROM cfg_benchmarks WHERE ativo = 1 ORDER BY codigo ASC").fetchall()
+            ]
+            if include_benchmarks
+            else []
+        )
+
+        # ------------------------------------------------------------------
+        # Passe 1 — Nível 1 (yfinance, inalterado) para ativos e benchmarks
+        # ------------------------------------------------------------------
+        pass1_items: list[dict[str, Any]] = []
+
         for asset in assets:
             ticker = str(asset["ticker"])
+            price_sym = str(asset["ticker_fonte_preco"])
+            l1_norm = _normalize_ohlcv_dataframe(None)
+            l1_error: str | None = None
+            dropped_invalid: list[str] = []
+            resolved_sym = price_sym
+            moeda = _infer_currency_from_symbol(price_sym, default="USD")
+
             try:
                 if int(asset.get("validar_simbolo_preco", 0)) == 1:
                     chosen_symbol, norm_df, val_report = resolve_price_symbol(
@@ -1075,96 +1631,400 @@ def ingest_prices(
                         run_id=run_id,
                     )
                     symbol_validations[ticker] = val_report
-                    if chosen_symbol is None or norm_df.empty:
-                        assets_failed.append(ticker)
-                        continue
-                    moeda = _infer_currency_from_symbol(chosen_symbol, default="USD")
+                    dropped_invalid = list(val_report.get("datas_close_invalido") or [])
+                    if chosen_symbol is not None:
+                        resolved_sym = chosen_symbol
+                        moeda = _infer_currency_from_symbol(chosen_symbol, default="USD")
+                        l1_norm = norm_df
                 else:
-                    price_sym = str(asset["ticker_fonte_preco"])
                     raw_df = yf_fetcher(price_sym, win_start, win_end)
-                    norm_df = _normalize_ohlcv_dataframe(raw_df, symbol=price_sym)
-                    if norm_df.empty:
-                        assets_failed.append(ticker)
+                    dropped_invalid = _detect_dropped_invalid_close_dates(raw_df, symbol=price_sym)
+                    l1_norm = _normalize_ohlcv_dataframe(raw_df, symbol=price_sym)
+            except Exception as exc:
+                l1_error = f"{type(exc).__name__}: {exc}"
+
+            l1_norm, dropped_intraday = _filter_open_session_bar(l1_norm, now_utc=now_utc)
+            if us_session_open:
+                dropped_invalid = [d for d in dropped_invalid if d < ny_today]
+
+            l1_max_dt = str(l1_norm["data_pregao"].iloc[-1]) if not l1_norm.empty else None
+            pass1_items.append(
+                {
+                    "kind": "ATIVO",
+                    "ticker": ticker,
+                    "resolved_symbol": resolved_sym,
+                    "moeda": moeda,
+                    "norm_df": l1_norm,
+                    "l1_error": l1_error,
+                    "dropped_invalid_dates": dropped_invalid,
+                    "dropped_intraday": dropped_intraday,
+                    "l1_max_date": l1_max_dt,
+                    "db_max_date": db_max_date_by_ticker.get(ticker),
+                    "validate_symbol_flag": int(asset.get("validar_simbolo_preco", 0)) == 1,
+                }
+            )
+
+        for bench in benchmarks:
+            codigo = str(bench["codigo"])
+            price_sym = str(bench["ticker_fonte_preco"])
+            l1_norm = _normalize_ohlcv_dataframe(None)
+            l1_error = None
+            dropped_invalid = []
+            try:
+                raw_df = yf_fetcher(price_sym, win_start, win_end)
+                dropped_invalid = _detect_dropped_invalid_close_dates(raw_df, symbol=price_sym)
+                l1_norm = _normalize_ohlcv_dataframe(raw_df, symbol=price_sym)
+            except Exception as exc:
+                l1_error = f"{type(exc).__name__}: {exc}"
+
+            l1_norm, dropped_intraday = _filter_open_session_bar(l1_norm, now_utc=now_utc)
+            if us_session_open:
+                dropped_invalid = [d for d in dropped_invalid if d < ny_today]
+
+            l1_max_dt = str(l1_norm["data_pregao"].iloc[-1]) if not l1_norm.empty else None
+            pass1_items.append(
+                {
+                    "kind": "BENCHMARK",
+                    "ticker": codigo,
+                    "resolved_symbol": price_sym,
+                    "moeda": "USD",
+                    "norm_df": l1_norm,
+                    "l1_error": l1_error,
+                    "dropped_invalid_dates": dropped_invalid,
+                    "dropped_intraday": dropped_intraday,
+                    "l1_max_date": l1_max_dt,
+                    "db_max_date": db_max_date_by_ticker.get(codigo),
+                    "validate_symbol_flag": False,
+                }
+            )
+
+        round_valid_dates = [
+            str(it["l1_max_date"])
+            for it in pass1_items
+            if it["l1_max_date"] is not None and str(it["l1_max_date"]) <= effective_end
+        ]
+        round_max_valid_date: str | None = max(round_valid_dates) if round_valid_dates else None
+
+        # Processa benchmarks antes dos ativos no Passe 2 para que eventual recuperação de SPX/NDX
+        # atualize round_max_valid_date antes da avaliação dos ativos.
+        ordered_items = [it for it in pass1_items if it["kind"] == "BENCHMARK"] + [
+            it for it in pass1_items if it["kind"] == "ATIVO"
+        ]
+
+        recent_invalid_floor = (date.fromisoformat(effective_end) - timedelta(days=10)).isoformat()
+
+        def _evaluate_fallback_reasons(item: dict[str, Any], cur_round_max: str | None) -> list[str]:
+            reasons: list[str] = []
+            l1_df: pd.DataFrame = item["norm_df"]
+            l1_err: str | None = item["l1_error"]
+            db_max: str | None = item["db_max_date"]
+            l1_max: str | None = item["l1_max_date"]
+            dropped_inv: list[str] = item["dropped_invalid_dates"]
+
+            if l1_err is not None:
+                reasons.append("l1_excecao")
+            if l1_df.empty:
+                reasons.append("l1_vazio")
+
+            recent_inv = [
+                d
+                for d in dropped_inv
+                if (db_max is not None and d > db_max) or d >= recent_invalid_floor
+            ]
+            if recent_inv:
+                reasons.append("l1_close_invalido_recente")
+
+            if db_max is not None:
+                if l1_max is None or (l1_max <= db_max and _has_expected_business_day_after(db_max, effective_end)):
+                    reasons.append("l1_sem_avanco_sobre_db")
+
+            if cur_round_max is not None and (l1_max is None or l1_max < cur_round_max):
+                reasons.append("l1_atrasado_vs_rodada")
+
+            return reasons
+
+        # ------------------------------------------------------------------
+        # Passe 2 — Persistência Nível 1 + Cascata Fallback (Níveis 2 e 3)
+        # ------------------------------------------------------------------
+        for item in ordered_items:
+            kind = str(item["kind"])
+            ticker = str(item["ticker"])
+            resolved_sym = str(item["resolved_symbol"])
+            moeda = str(item["moeda"])
+            l1_df: pd.DataFrame = item["norm_df"]
+            l1_error: str | None = item["l1_error"]
+            db_max: str | None = item["db_max_date"]
+            l1_max: str | None = item["l1_max_date"]
+            dropped_inv: list[str] = item["dropped_invalid_dates"]
+
+            l1_dates: set[str] = (
+                {str(d) for d in l1_df["data_pregao"].tolist()} if not l1_df.empty else set()
+            )
+
+            # Persiste primeiro barras válidas do Nível 1 (mantendo âncora histórica no banco)
+            l1_ins = 0
+            l1_ign = 0
+            if not l1_df.empty:
+                l1_ins, l1_ign = insert_daily_prices(
+                    conn,
+                    ticker=ticker,
+                    norm_df=l1_df,
+                    fonte="YFINANCE",
+                    moeda=moeda,
+                    run_id=run_id,
+                )
+                total_inserted += l1_ins
+                total_ignored += l1_ign
+
+            reasons = _evaluate_fallback_reasons(item, round_max_valid_date) if fallback_enabled else []
+            fb_provider_used: str | None = None
+            fb_level_used: int | None = None
+            fb_inserted_total = 0
+            fb_final_date: str | None = l1_max
+            fb_attempts: list[dict[str, Any]] = []
+
+            if reasons:
+                fb_start, fb_end = _compute_fallback_window(
+                    win_start=win_start,
+                    effective_end=effective_end,
+                    db_max_date=db_max,
+                    has_l1_data=not l1_df.empty,
+                )
+                recent_inv_set = {
+                    d
+                    for d in dropped_inv
+                    if (db_max is not None and d > db_max) or d >= recent_invalid_floor
+                }
+
+                # Define ordem dos níveis 2 e 3 para este item
+                if kind == "BENCHMARK":
+                    td_sym = TWELVEDATA_BENCHMARK_SYMBOLS.get(ticker, ticker)
+                    levels: list[tuple[int, str, str, str, Callable[[str, str, str], pd.DataFrame]]] = [
+                        (2, "FRED", "FRED_API_KEY", ticker, _call_fred_bench),
+                        (3, "TWELVEDATA", "TWELVEDATA_API_KEY", td_sym, _call_twelvedata),
+                    ]
+                else:
+                    levels = [
+                        (2, "TIINGO", "TIINGO_API_KEY", resolved_sym, _call_tiingo),
+                        (3, "TWELVEDATA", "TWELVEDATA_API_KEY", resolved_sym, _call_twelvedata),
+                    ]
+
+                for lvl_num, prov_name, env_var, prov_sym, prov_fn in levels:
+                    try:
+                        raw_fb = prov_fn(prov_sym, fb_start, fb_end)
+                        fb_norm = _normalize_ohlcv_dataframe(raw_fb, symbol=prov_sym)
+                        fb_norm, fb_dropped_intraday = _filter_open_session_bar(fb_norm, now_utc=now_utc)
+                        if fb_norm.empty:
+                            fb_attempts.append(
+                                {
+                                    "nivel": lvl_num,
+                                    "provedor": prov_name,
+                                    "simbolo": prov_sym,
+                                    "status": "VAZIO",
+                                    "intraday_descartado": fb_dropped_intraday,
+                                }
+                            )
+                            continue
+
+                        fb_dates = {str(d) for d in fb_norm["data_pregao"].tolist()}
+                        fb_max_dt = str(fb_norm["data_pregao"].iloc[-1])
+
+                        # Verifica se o fallback realmente cobriu a lacuna pendente
+                        covers_gap = False
+                        if l1_df.empty:
+                            covers_gap = True
+                        else:
+                            if recent_inv_set and bool(recent_inv_set & fb_dates):
+                                covers_gap = True
+                            if l1_max is not None and fb_max_dt > l1_max:
+                                covers_gap = True
+                            if db_max is not None and fb_max_dt > db_max and fb_max_dt not in l1_dates:
+                                covers_gap = True
+
+                        if not covers_gap:
+                            fb_attempts.append(
+                                {
+                                    "nivel": lvl_num,
+                                    "provedor": prov_name,
+                                    "simbolo": prov_sym,
+                                    "status": "SEM_DATA_NOVA",
+                                    "data_final": fb_max_dt,
+                                }
+                            )
+                            continue
+
+                        ins_fb, ign_fb = insert_daily_prices(
+                            conn,
+                            ticker=ticker,
+                            norm_df=fb_norm,
+                            fonte="YFINANCE",
+                            moeda=moeda,
+                            run_id=run_id,
+                        )
+                        total_inserted += ins_fb
+                        total_ignored += ign_fb
+
+                        if ins_fb > 0 or l1_df.empty:
+                            fb_provider_used = prov_name
+                            fb_level_used = lvl_num
+                            fb_inserted_total = ins_fb
+                            fb_final_date = (
+                                max(fb_max_dt, l1_max) if l1_max is not None else fb_max_dt
+                            )
+                            inserted_new_dates = sorted(
+                                d for d in fb_dates if d not in l1_dates and (db_max is None or d > db_max)
+                            )
+                            fb_attempts.append(
+                                {
+                                    "nivel": lvl_num,
+                                    "provedor": prov_name,
+                                    "simbolo": prov_sym,
+                                    "status": "OK",
+                                    "registros_inseridos": ins_fb,
+                                    "data_final": fb_max_dt,
+                                }
+                            )
+                            log_quality_event(
+                                conn,
+                                run_id=run_id,
+                                entidade="BENCHMARK" if kind == "BENCHMARK" else "PRECO_DIARIO",
+                                chave_entidade=ticker,
+                                severidade="ALERTA",
+                                regra="PRECO_FALLBACK_APLICADO",
+                                detalhes={
+                                    "ticker": ticker,
+                                    "tipo": kind,
+                                    "simbolo_fallback": prov_sym,
+                                    "fonte_real": prov_name,
+                                    "nivel_fallback": lvl_num,
+                                    "slot_persistido": "YFINANCE",
+                                    "motivos_disparo": reasons,
+                                    "datas_close_invalido_l1": dropped_inv,
+                                    "janela_fallback": [fb_start, fb_end],
+                                    "datas_novas_recuperadas": inserted_new_dates,
+                                    "registros_inseridos_fallback": ins_fb,
+                                    "tentativas_fallback": fb_attempts,
+                                },
+                            )
+                            if fb_final_date <= effective_end and (
+                                round_max_valid_date is None or fb_final_date > round_max_valid_date
+                            ):
+                                round_max_valid_date = fb_final_date
+                            break
+
+                        fb_attempts.append(
+                            {
+                                "nivel": lvl_num,
+                                "provedor": prov_name,
+                                "simbolo": prov_sym,
+                                "status": "JA_EXISTENTE",
+                                "data_final": fb_max_dt,
+                            }
+                        )
+                    except FallbackKeyMissingError as exc:
+                        _record_missing_key(prov_name, env_var, str(exc))
+                        fb_attempts.append(
+                            {
+                                "nivel": lvl_num,
+                                "provedor": prov_name,
+                                "simbolo": prov_sym,
+                                "status": "SKIP_CHAVE_AUSENTE",
+                                "erro": str(exc),
+                            }
+                        )
+                    except Exception as exc:
+                        fb_attempts.append(
+                            {
+                                "nivel": lvl_num,
+                                "provedor": prov_name,
+                                "simbolo": prov_sym,
+                                "status": "ERRO",
+                                "erro": f"{type(exc).__name__}: {exc}",
+                            }
+                        )
+
+            # Contabilização final do item
+            succeeded = (not l1_df.empty) or (fb_provider_used is not None)
+            if succeeded:
+                if kind == "BENCHMARK":
+                    benchmarks_ok += 1
+                else:
+                    assets_ok += 1
+
+                if fb_provider_used is not None:
+                    fonte_por_ticker[ticker] = fb_provider_used
+                    prov_key = fb_provider_used.lower()
+                    if prov_key in fallback_counts:
+                        fallback_counts[prov_key] += 1
+                    tickers_com_fallback.append(
+                        {
+                            "ticker": ticker,
+                            "tipo": kind,
+                            "nivel": fb_level_used,
+                            "fonte_real": fb_provider_used,
+                            "simbolo": resolved_sym if kind == "ATIVO" else ticker,
+                            "motivos": reasons,
+                            "registros_inseridos": fb_inserted_total,
+                            "data_final": fb_final_date,
+                        }
+                    )
+                else:
+                    fonte_por_ticker[ticker] = "YFINANCE"
+                    fallback_counts["yfinance"] += 1
+                    if reasons and fb_attempts:
+                        log_quality_event(
+                            conn,
+                            run_id=run_id,
+                            entidade="BENCHMARK" if kind == "BENCHMARK" else "PRECO_DIARIO",
+                            chave_entidade=ticker,
+                            severidade="ALERTA",
+                            regra="PRECO_FALLBACK_SEM_RECUPERACAO",
+                            detalhes={
+                                "ticker": ticker,
+                                "tipo": kind,
+                                "motivos_disparo": reasons,
+                                "datas_close_invalido_l1": dropped_inv,
+                                "tentativas_fallback": fb_attempts,
+                            },
+                        )
+            else:
+                fonte_por_ticker[ticker] = "FALHA"
+                fallback_counts["falha"] += 1
+                if kind == "BENCHMARK":
+                    benchmarks_failed.append(ticker)
+                    log_quality_event(
+                        conn,
+                        run_id=run_id,
+                        entidade="BENCHMARK",
+                        chave_entidade=ticker,
+                        severidade="ALERTA",
+                        regra="EXCECAO_COLETA_BENCHMARK" if l1_error else "COLETA_VAZIA_BENCHMARK",
+                        detalhes={
+                            "benchmark": ticker,
+                            "simbolo": resolved_sym,
+                            "erro": l1_error,
+                            "tentativas_fallback": fb_attempts,
+                        },
+                    )
+                else:
+                    assets_failed.append(ticker)
+                    if not item["validate_symbol_flag"] or l1_error is not None:
                         log_quality_event(
                             conn,
                             run_id=run_id,
                             entidade="PRECO_DIARIO",
                             chave_entidade=ticker,
                             severidade="ERRO",
-                            regra="COLETA_VAZIA_YFINANCE",
-                            detalhes={"ticker": ticker, "simbolo": price_sym, "start": win_start, "end": win_end},
+                            regra="EXCECAO_COLETA_YFINANCE" if l1_error else "COLETA_VAZIA_YFINANCE",
+                            detalhes={
+                                "ticker": ticker,
+                                "simbolo": resolved_sym,
+                                "start": win_start,
+                                "end": win_end,
+                                "erro": l1_error,
+                                "tentativas_fallback": fb_attempts,
+                            },
                         )
-                        continue
-                    moeda = _infer_currency_from_symbol(price_sym, default="USD")
-
-                ins, ign = insert_daily_prices(
-                    conn,
-                    ticker=ticker,
-                    norm_df=norm_df,
-                    fonte="YFINANCE",
-                    moeda=moeda,
-                    run_id=run_id,
-                )
-                total_inserted += ins
-                total_ignored += ign
-                assets_ok += 1
-            except Exception as exc:
-                assets_failed.append(ticker)
-                log_quality_event(
-                    conn,
-                    run_id=run_id,
-                    entidade="PRECO_DIARIO",
-                    chave_entidade=ticker,
-                    severidade="ERRO",
-                    regra="EXCECAO_COLETA_YFINANCE",
-                    detalhes={"ticker": ticker, "erro": f"{type(exc).__name__}: {exc}"},
-                )
-
-        if include_benchmarks:
-            benchmarks = [
-                dict(r)
-                for r in conn.execute("SELECT * FROM cfg_benchmarks WHERE ativo = 1 ORDER BY codigo ASC").fetchall()
-            ]
-            for bench in benchmarks:
-                codigo = str(bench["codigo"])
-                price_sym = str(bench["ticker_fonte_preco"])
-                try:
-                    raw_df = yf_fetcher(price_sym, win_start, win_end)
-                    norm_df = _normalize_ohlcv_dataframe(raw_df, symbol=price_sym)
-                    if norm_df.empty:
-                        benchmarks_failed.append(codigo)
-                        log_quality_event(
-                            conn,
-                            run_id=run_id,
-                            entidade="BENCHMARK",
-                            chave_entidade=codigo,
-                            severidade="ALERTA",
-                            regra="COLETA_VAZIA_BENCHMARK",
-                            detalhes={"benchmark": codigo, "simbolo": price_sym},
-                        )
-                        continue
-                    ins, ign = insert_daily_prices(
-                        conn,
-                        ticker=codigo,
-                        norm_df=norm_df,
-                        fonte="YFINANCE",
-                        moeda="USD",
-                        run_id=run_id,
-                    )
-                    total_inserted += ins
-                    total_ignored += ign
-                    benchmarks_ok += 1
-                except Exception as exc:
-                    benchmarks_failed.append(codigo)
-                    log_quality_event(
-                        conn,
-                        run_id=run_id,
-                        entidade="BENCHMARK",
-                        chave_entidade=codigo,
-                        severidade="ALERTA",
-                        regra="EXCECAO_COLETA_BENCHMARK",
-                        detalhes={"benchmark": codigo, "erro": f"{type(exc).__name__}: {exc}"},
-                    )
 
         gap_report = check_price_gaps(
             conn,
@@ -1205,6 +2065,12 @@ def ingest_prices(
             erro_resumo=erro_resumo,
         )
 
+        fallback_resumo = {
+            "contagem_por_nivel": fallback_counts,
+            "tickers_com_fallback": tickers_com_fallback,
+            "provedores_pulados_sem_chave": sorted(skipped_missing_keys),
+        }
+
         return {
             "run_id": run_id,
             "status": final_status,
@@ -1217,6 +2083,8 @@ def ingest_prices(
             "registros_inseridos": total_inserted,
             "registros_ignorados": total_ignored,
             "validacoes_simbolo": symbol_validations,
+            "fallback_resumo": fallback_resumo,
+            "fonte_por_ticker": fonte_por_ticker,
             "gaps": gap_report,
             "stooq": stooq_report,
         }
