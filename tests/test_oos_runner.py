@@ -102,6 +102,49 @@ def _insert_synthetic_spx(db_path: Path, trade_date: str) -> None:
         conn.close()
 
 
+def _insert_synthetic_session(db_path: Path, trade_date: str) -> None:
+    """Clona o último pregão válido de todos os ativos e benchmarks ativos para trade_date."""
+    conn = sqlite3.connect(str(db_path))
+    try:
+        tickers = [
+            str(r[0])
+            for r in conn.execute(
+                """
+                SELECT ticker FROM cfg_ativos WHERE ativo = 1
+                UNION
+                SELECT codigo AS ticker FROM cfg_benchmarks WHERE ativo = 1
+                """
+            ).fetchall()
+        ]
+        assert tickers
+        rows_to_insert = []
+        for ticker in tickers:
+            row = conn.execute(
+                """
+                SELECT open_bruto, high_bruto, low_bruto, close_bruto, fator_ajuste, volume, moeda, run_id
+                FROM precos_diarios
+                WHERE fonte = 'YFINANCE' AND ticker = ?
+                ORDER BY data_pregao DESC, id DESC
+                LIMIT 1
+                """,
+                (ticker,),
+            ).fetchone()
+            assert row is not None, f"Ticker ativo sem barra prévia em precos_diarios: {ticker}"
+            rows_to_insert.append((ticker, trade_date, *row))
+        conn.executemany(
+            """
+            INSERT INTO precos_diarios (
+                ticker, data_pregao, fonte, open_bruto, high_bruto, low_bruto,
+                close_bruto, fator_ajuste, volume, moeda, run_id, coletado_em
+            ) VALUES (?, ?, 'YFINANCE', ?, ?, ?, ?, ?, ?, ?, ?, '2026-12-20T00:00:00Z')
+            """,
+            rows_to_insert,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def _insert_synthetic_decision(db_path: Path, asof_date: str) -> None:
     """Clona a última decisão de quant_decision_daily para o novo asof_date na cópia temporária."""
     conn = sqlite3.connect(str(db_path))
@@ -150,7 +193,10 @@ def test_workflow_yaml_contract() -> None:
 
     on_cfg = wf.get("on") if "on" in wf else wf.get(True)
     assert isinstance(on_cfg, dict)
-    assert on_cfg["schedule"] == [{"cron": "30 22 * * 1-5"}]
+    assert on_cfg["schedule"] == [
+        {"cron": "30 22 * * 1-5"},
+        {"cron": "0 13 * * 1-5"},
+    ]
     assert "workflow_dispatch" in on_cfg
     wd_inputs = on_cfg["workflow_dispatch"]["inputs"]
     assert {"asof", "dry_run", "force"}.issubset(set(wd_inputs.keys()))
@@ -249,7 +295,7 @@ def test_pipeline_order_and_subprocess_contracts(
         captured.append((list(cmd), dict(env or {}), Path(cwd)))
         cli_tail = cmd[3:]
         if cli_tail[0] == "update-mvp1":
-            _insert_synthetic_spx(tmp_db_expected, next_session)
+            _insert_synthetic_session(tmp_db_expected, next_session)
         elif cli_tail[:2] == ["quant", "run-daily"]:
             _insert_synthetic_decision(tmp_db_expected, next_session)
         return subprocess.CompletedProcess(cmd, 0, stdout='{"ok": true}\n', stderr="")
@@ -311,7 +357,7 @@ def test_atomicity_on_partial_failure(
         cli_tail = cmd[3:]
         if cli_tail[0] == "update-mvp1":
             # Muta fisicamente o arquivo .tmp para comprovar que o original não é alterado
-            _insert_synthetic_spx(tmp_db_expected, next_session)
+            _insert_synthetic_session(tmp_db_expected, next_session)
             return subprocess.CompletedProcess(cmd, 0, stdout="prices ok\n", stderr="")
         if cli_tail[0] == "update-mvp2-data":
             assert "--skip-fred" in cli_tail
@@ -390,7 +436,7 @@ def test_quant_run_daily_json_error_detail_is_preserved(
     def fake_run(cmd: list[str], *, cwd: Any = None, env: Any = None, **kwargs: Any):
         cli_tail = cmd[3:]
         if cli_tail[0] == "update-mvp1":
-            _insert_synthetic_spx(tmp_db_expected, next_session)
+            _insert_synthetic_session(tmp_db_expected, next_session)
             return subprocess.CompletedProcess(cmd, 0, stdout='{"ok": true}\n', stderr="")
         if cli_tail[0] in ("update-mvp2-data", "evaluate-mvp2"):
             return subprocess.CompletedProcess(cmd, 0, stdout='{"ok": true}\n', stderr="")
@@ -406,3 +452,122 @@ def test_quant_run_daily_json_error_detail_is_preserved(
     assert payload["error"] == f"Etapa quant-run-daily falhou (exit 8): {expected_detail}"
     assert not str(payload["error"]).rstrip().endswith(": }")
     assert _sha256(temp_db_copy) == sha_before
+
+
+def test_incomplete_session_aborts_before_mvp2_and_quant(
+    temp_db_copy: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mod = _load_runner_module()
+    latest_spx, _ = _query_dates(temp_db_copy)
+    next_session = (date.fromisoformat(latest_spx) + timedelta(days=1)).isoformat()
+    tmp_db_expected = temp_db_copy.with_name(f"{temp_db_copy.name}.tmp").resolve()
+    sha_before = _sha256(temp_db_copy)
+
+    conn = sqlite3.connect(f"{temp_db_copy.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        expected_tickers = sorted(
+            str(r[0])
+            for r in conn.execute(
+                """
+                SELECT ticker FROM cfg_ativos WHERE ativo = 1
+                UNION
+                SELECT codigo AS ticker FROM cfg_benchmarks WHERE ativo = 1
+                """
+            ).fetchall()
+        )
+    finally:
+        conn.close()
+    expected_missing = [t for t in expected_tickers if t != "SPX"]
+    assert len(expected_missing) > 0
+
+    called_cmds: list[list[str]] = []
+
+    def fake_run(cmd: list[str], *, cwd: Any = None, env: Any = None, **kwargs: Any):
+        cli_tail = cmd[3:]
+        called_cmds.append(cli_tail)
+        if cli_tail[0] == "update-mvp1":
+            # Simula sessão parcial: apenas SPX recebeu barra em next_session;
+            # todos os ativos de cfg_ativos (e NDX) permaneceram em next_session - 1.
+            _insert_synthetic_spx(tmp_db_expected, next_session)
+            return subprocess.CompletedProcess(cmd, 0, stdout='{"ok": true}\n', stderr="")
+        raise AssertionError(f"Etapa não deveria ser chamada em sessão incompleta: {cmd}")
+
+    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+
+    exit_code, payload = mod.run_oos_daily(["--db", str(temp_db_copy)])
+    err_stderr = capsys.readouterr().err
+
+    assert exit_code == 1
+    assert payload["status"] == "FAILED"
+    assert payload["asof"] == next_session
+    assert payload["db_changed"] is False
+    assert payload["db_sha256_before"] == sha_before
+    assert payload["db_sha256_after"] == sha_before
+    assert _sha256(temp_db_copy) == sha_before
+    assert not tmp_db_expected.exists()
+    assert len(called_cmds) == 1 and called_cmds[0][0] == "update-mvp1"
+    assert [s["name"] for s in payload["steps"]] == ["prices"]
+
+    err_msg = str(payload["error"] or "")
+    expected_prefix = (
+        f"Sessão incompleta para {next_session}: 1/{len(expected_tickers)} tickers com fechamento válido"
+    )
+    assert expected_prefix in err_msg
+    assert "Banco preservado." in err_msg
+    for ticker in expected_missing[:10]:
+        assert ticker in err_msg
+    assert f"1/{len(expected_tickers)}" in err_stderr
+    assert expected_missing[0] in err_stderr
+
+
+def test_extract_step_error_quant_envelope_with_empty_errors() -> None:
+    mod = _load_runner_module()
+    envelope = json.dumps(
+        {
+            "schema": "quant.cli.v1",
+            "command": "run-daily",
+            "asof": "2026-12-22",
+            "exit_code": 6,
+            "status": "OK",
+            "errors": [],
+            "warnings": [
+                {
+                    "step": "metrics",
+                    "code": "METRICS_INCOMPLETE",
+                    "detail": "Há métricas INSUFICIENTE em validated (2026-12-22).",
+                },
+                {
+                    "step": "regime",
+                    "code": "REGIME_INCOMPLETE",
+                    "detail": "Regime incompleto em 2026-12-22.",
+                },
+                {
+                    "step": "ceiling",
+                    "code": "CEILING_DATA_INCOMPLETE",
+                    "detail": "ceiling_data=PARCIAL em 2026-12-22.",
+                },
+            ],
+            "result": {
+                "steps": [
+                    {"step": "factors", "exit_code": 0, "status": "OK"},
+                    {"step": "metrics", "exit_code": 3, "status": "INCOMPLETO"},
+                    {"step": "regime", "exit_code": 3, "status": "INCOMPLETO"},
+                    {"step": "killswitch", "exit_code": 6, "status": "KILLSWITCH"},
+                    {"step": "ceiling", "exit_code": 6, "status": "KILLSWITCH"},
+                ]
+            },
+        },
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    msg = mod._extract_step_error(6, envelope + "\n", "")
+    assert msg.strip() != "}"
+    assert not msg.rstrip().endswith("}")
+    assert "status=OK" in msg
+    assert "exit_code=6" in msg
+    assert "steps=[metrics:3, regime:3, killswitch:6, ceiling:6]" in msg
+    assert "factors:0" not in msg
+    assert "METRICS_INCOMPLETE" in msg
+    assert "REGIME_INCOMPLETE" in msg
+    assert "CEILING_DATA_INCOMPLETE" in msg

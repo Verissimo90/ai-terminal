@@ -5,6 +5,10 @@ on:
     # 22:30 UTC (19:30 BRT fixo; 18:30 EDT = 2h30 pós-fechamento NYSE no verão EUA;
     # 17:30 EST = 1h30 pós-fechamento no inverno EUA; cron do GitHub Actions roda sempre em UTC).
     - cron: "30 22 * * 1-5"
+    # 13:00 UTC (10:00 BRT fixo): rodada de recuperação na manhã seguinte caso a janela noturna
+    # tenha encontrado sessão incompleta/NaN no Yahoo Finance; idempotente via NOOP_NO_NEW_SESSION
+    # quando a rodada noturna já promoveu o pregão.
+    - cron: "0 13 * * 1-5"
   workflow_dispatch:
     inputs:
       asof:

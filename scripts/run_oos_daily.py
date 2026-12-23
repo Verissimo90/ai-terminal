@@ -91,6 +91,43 @@ def _has_decision_for_date(db_path: Path, target_asof: str) -> bool:
         conn.close()
 
 
+def _check_session_price_completeness(
+    db_path: Path, target_asof: str
+) -> tuple[int, int, list[str]]:
+    """Verifica se todos os ativos e benchmarks ativos têm barra válida em target_asof."""
+    conn = _open_ro(db_path)
+    try:
+        expected_rows = conn.execute(
+            """
+            SELECT ticker FROM cfg_ativos WHERE ativo = 1
+            UNION
+            SELECT codigo AS ticker FROM cfg_benchmarks WHERE ativo = 1
+            """
+        ).fetchall()
+        expected = sorted({str(r[0]) for r in expected_rows if r[0]})
+        if not expected:
+            return 0, 0, []
+
+        present_rows = conn.execute(
+            """
+            SELECT DISTINCT ticker
+            FROM vw_precos_diarios_atuais
+            WHERE fonte = 'YFINANCE'
+              AND data_pregao = ?
+              AND close_bruto > 0
+              AND close_ajustado > 0
+            """,
+            (target_asof,),
+        ).fetchall()
+        present = {str(r[0]) for r in present_rows if r[0]}
+        missing = [t for t in expected if t not in present]
+        n_total = len(expected)
+        n_ok = n_total - len(missing)
+        return n_ok, n_total, missing
+    finally:
+        conn.close()
+
+
 def _read_decision_and_thesis(
     db_path: Path, target_asof: str
 ) -> tuple[str | None, str | None, str | None, str | None]:
@@ -178,6 +215,69 @@ def _extract_step_error(returncode: int, stdout: str, stderr: str) -> str:
             err_msg = str(parsed.get("error") or "").strip()
             if err_msg:
                 return err_msg
+
+            envelope_keys = ("schema", "status", "exit_code", "warnings", "result", "errors")
+            has_envelope = any(k in parsed for k in envelope_keys)
+            if has_envelope or not stderr.strip():
+                parts: list[str] = []
+                env_status = str(parsed.get("status") or "").strip()
+                env_exit_code = parsed.get("exit_code")
+                code_val = env_exit_code if env_exit_code is not None else returncode
+                if env_status:
+                    parts.append(f"status={env_status} exit_code={code_val}")
+                else:
+                    parts.append(f"exit_code={code_val}")
+
+                result_obj = parsed.get("result")
+                failed_steps: list[str] = []
+                stopped_at = ""
+                if isinstance(result_obj, dict):
+                    raw_steps = result_obj.get("steps")
+                    if isinstance(raw_steps, list):
+                        for st in raw_steps:
+                            if isinstance(st, dict):
+                                s_code = st.get("exit_code")
+                                if s_code is not None and s_code != 0:
+                                    s_name = str(st.get("step") or st.get("name") or "?").strip()
+                                    failed_steps.append(f"{s_name}:{s_code}")
+                    stopped_at = str(result_obj.get("stopped_at_step") or "").strip()
+
+                if failed_steps:
+                    parts.append(f"steps=[{', '.join(failed_steps)}]")
+                elif stopped_at:
+                    parts.append(f"stopped_at={stopped_at}")
+
+                warn_items: list[str] = []
+                seen_warns: set[str] = set()
+                raw_warnings = parsed.get("warnings")
+                if isinstance(raw_warnings, list):
+                    for w in raw_warnings:
+                        if isinstance(w, dict):
+                            w_code = str(w.get("code") or "").strip()
+                            w_detail = str(w.get("detail") or "").strip()
+                            if w_code and w_detail:
+                                item = f"{w_code} ({w_detail})"
+                            elif w_code:
+                                item = w_code
+                            elif w_detail:
+                                item = w_detail
+                            else:
+                                continue
+                        elif w is not None and str(w).strip():
+                            item = str(w).strip()
+                        else:
+                            continue
+                        if item not in seen_warns:
+                            seen_warns.add(item)
+                            warn_items.append(item)
+
+                if warn_items:
+                    warn_preview = "; ".join(warn_items[:6])
+                    if len(warn_items) > 6:
+                        warn_preview += f"; ... (+{len(warn_items) - 6})"
+                    parts.append(f"warnings=[{warn_preview}]")
+
+                return "; ".join(parts)
 
     err_lines = [line.strip() for line in stderr.splitlines() if line.strip()]
     if err_lines:
@@ -468,6 +568,23 @@ def run_oos_daily(argv: Sequence[str] | None = None) -> tuple[int, dict[str, Any
             payload["status"] = "NOOP_ALREADY_EVALUATED"
             _log(f"NOOP_ALREADY_EVALUATED: decisão já existe em quant_decision_daily para {target_asof}")
             return _finalize(0)
+
+        # 3.5. Gate de completude de preços para target_asof antes de avançar para MVP2/Quant
+        if not args.skip_prices:
+            n_ok, n_total, missing_tickers = _check_session_price_completeness(tmp_db, target_asof)
+            if missing_tickers:
+                missing_sample = ", ".join(missing_tickers[:10])
+                if len(missing_tickers) > 10:
+                    missing_sample += "..."
+                payload["error"] = (
+                    f"Sessão incompleta para {target_asof}: {n_ok}/{n_total} tickers com fechamento válido "
+                    f"(faltantes: {missing_sample}). Banco preservado."
+                )
+                _log(
+                    f"ERROR: Sessão incompleta para {target_asof}: {n_ok}/{n_total} tickers com fechamento válido; "
+                    f"faltantes ({len(missing_tickers)}): {', '.join(missing_tickers)}"
+                )
+                return _finalize(1)
 
         # 4. update-mvp2-data
         mvp2_args = ["update-mvp2-data", "--db", str(tmp_db)]
